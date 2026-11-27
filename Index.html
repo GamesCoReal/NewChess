@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chess</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <div class="status-top">Preparing offline downloads...</div>
+
+    <button class="btn btn-full" onclick="buttonSettings()">Settings</button>
+
+    <div class="nav-row">
+      <button class="btn" onclick="buttonChess()">Chess</button>
+      <button class="btn" onclick="buttonPuzzles()">Puzzle</button>
+      <button class="btn" onclick="buttonOpenings()">Openings</button>
+    </div>
+
+    <div class="status-mid">Loading Maia...</div>
+
+    <div class="banner">Game 3 of 4 · Opponent: 250 Elo</div>
+
+    <div class="player-row">
+      <span>Maia (250)</span>
+      <span>10:00</span>
+    </div>
+
+    <div class="board" id="board">
+      <!-- Row 1 (Ranks 1 to 8 from top to bottom as shown in screenshot) -->
+      <div class="sq light"><span class="coord-rank">1</span></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+
+      <!-- Row 2 (e2 highlighted) -->
+      <div class="sq dark"><span class="coord-rank">2</span></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light highlight-dark"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+
+      <!-- Row 3 -->
+      <div class="sq light"><span class="coord-rank">3</span></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+
+      <!-- Row 4 (e4 highlighted) -->
+      <div class="sq dark"><span class="coord-rank">4</span></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light highlight-dark"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+
+      <!-- Row 5 -->
+      <div class="sq light"><span class="coord-rank">5</span></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+
+      <!-- Row 6 -->
+      <div class="sq dark"><span class="coord-rank">6</span></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+
+      <!-- Row 7 -->
+      <div class="sq light"><span class="coord-rank">7</span></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+      <div class="sq light"></div>
+      <div class="sq dark"></div>
+
+      <!-- Row 8 (Files h to a from left to right as shown in screenshot) -->
+      <div class="sq dark"><span class="coord-rank">8</span><span class="coord-file">h</span></div>
+      <div class="sq light"><span class="coord-file">g</span></div>
+      <div class="sq dark"><span class="coord-file">f</span></div>
+      <div class="sq light"><span class="coord-file">e</span></div>
+      <div class="sq dark"><span class="coord-file">d</span></div>
+      <div class="sq light"><span class="coord-file">c</span></div>
+      <div class="sq dark"><span class="coord-file">b</span></div>
+      <div class="sq light"><span class="coord-file">a</span></div>
+    </div>
+
+    <div class="player-row">
+      <span>You(250)</span>
+      <span>10:00</span>
+    </div>
+
+    <div class="action-row">
+      <button class="btn btn-pill" onclick="buttonResign()">Resign</button>
+      <button class="btn btn-pill" onclick="buttonDraw()">Draw</button>
+      <button class="btn btn-pill" onclick="buttonFlip()">Flip</button>
+    </div>
+
+    <div class="move-bar">
+      <span class="move-num">1.</span>
+      <span class="move-san">e4</span>
+    </div>
+
+    <div class="cards-row">
+      <div class="elo-card">
+        <div class="card-header">
+          <span class="card-delta">-30</span>
+          <span class="card-label">ELO PLACEMENT</span>
+        </div>
+        <div class="card-grid">
+          <div class="card-col">
+            <div class="col-title">You</div>
+            <div>250</div>
+            <div>70%</div>
+            <div>87</div>
+            <div>M0</div>
+            <div>X0</div>
+          </div>
+          <div class="card-divider"></div>
+          <div class="card-col">
+            <div class="col-title">Maia</div>
+            <div>250</div>
+            <div>67%</div>
+            <div>86</div>
+            <div>M0</div>
+            <div>X0</div>
+          </div>
+        </div>
+        <div class="card-footer">e4 e5 Nf3 Nc6 Bb5...</div>
+      </div>
+
+      <div class="elo-card">
+        <div class="card-header">
+          <span class="card-delta">-30</span>
+          <span class="card-label">ELO PLACEMENT</span>
+        </div>
+        <div class="card-grid">
+          <div class="card-col">
+            <div class="col-title">You</div>
+            <div>250</div>
+            <div>-</div>
+            <div>80</div>
+            <div>M0</div>
+            <div>X0</div>
+          </div>
+          <div class="card-divider"></div>
+          <div class="card-col">
+            <div class="col-title">Maia</div>
+            <div>500</div>
+            <div>-</div>
+            <div>80</div>
+            <div>M0</div>
+            <div>X0</div>
+          </div>
+        </div>
+        <div class="card-footer">e4 e5 Nf3</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
