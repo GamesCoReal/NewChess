@@ -1,6 +1,6 @@
 const game = new Chess();
 
-const PIECE_PATH = "/asset/visual/pieces";
+const PIECE_PATH = "/assets/visuals/pieces";
 const PIECE_EXT = ".png";
 const SAVED_GAMES_KEY = "chess_saved_games";
 
