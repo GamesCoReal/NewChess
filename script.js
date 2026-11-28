@@ -23,6 +23,7 @@ let maiaElo = 250;
 let isFlipped = false;
 let isGameOver = false;
 let maiaThinking = false;
+let maiaTurnInFlight = false;
 let maiaTurnFailed = false;
 let selectedSquare = null;
 let legalTargets = [];
@@ -136,17 +137,20 @@ function initializeMaiaInBackground() {
 
   maiaInitPromise = (async () => {
     try {
-      const tensorRef = typeof MaiaTensor !== "undefined" ? MaiaTensor : window.MaiaTensor;
+      const tensorRef = window.MaiaTensor || (typeof MaiaTensor !== "undefined" ? MaiaTensor : null);
       if (!tensorRef || typeof tensorRef.initMoveTables !== "function") {
         throw new Error("MaiaTensor is not loaded.");
       }
 
-      await tensorRef.initMoveTables("./data/");
       engine = window.engine || engine;
-
       if (!engine || typeof engine.evaluate !== "function") {
-        throw new Error("window.engine is not available after initializing move tables.");
+        throw new Error("window.engine is not available.");
       }
+
+      await Promise.all([
+        tensorRef.initMoveTables("./data/"),
+        typeof engine.load === "function" ? engine.load() : Promise.resolve()
+      ]);
 
       maiaReady = true;
       maiaTurnFailed = false;
@@ -173,11 +177,19 @@ function waitForMaia() {
 }
 
 async function runMaiaTurn() {
-  if (isGameOver || game.game_over() || maiaThinking || maiaTurnFailed || game.turn() === playerColor) {
+  if (
+    isGameOver ||
+    game.game_over() ||
+    maiaThinking ||
+    maiaTurnInFlight ||
+    maiaTurnFailed ||
+    game.turn() === playerColor
+  ) {
     return;
   }
 
   maiaThinking = true;
+  maiaTurnInFlight = true;
   try {
     await waitForMaia();
     if (isGameOver || game.game_over() || game.turn() === playerColor) return;
@@ -206,6 +218,7 @@ async function runMaiaTurn() {
     maiaTurnFailed = true;
     console.error("Maia turn error:", err);
   } finally {
+    maiaTurnInFlight = false;
     maiaThinking = false;
   }
 }
