@@ -148,7 +148,7 @@ function initializeMaiaInBackground() {
       }
 
       await Promise.all([
-        tensorRef.initMoveTables("./data/"),
+        tensorRef.initMoveTables("./engines/maia3/data/"),
         typeof engine.load === "function" ? engine.load() : Promise.resolve()
       ]);
 
