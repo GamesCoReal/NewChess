@@ -1,6 +1,6 @@
 const game = new Chess();
 
-const PIECE_PATH = "/assets/visuals/pieces";
+const PIECE_PATH = "./assets/visuals/pieces";
 const PIECE_EXT = ".png";
 const SAVED_GAMES_KEY = "chess_saved_games";
 
@@ -18,12 +18,21 @@ const TYPE_MAP = {
   k: "king"
 };
 
-let playerColor = "w"; // Your assigned color ("w" or "b")
-let isFlipped = false; // Visual orientation only; does not change playerColor
+let playerColor = "w";
+let maiaElo = 250;
+let isFlipped = false;
 let isGameOver = false;
+let maiaThinking = false;
 let selectedSquare = null;
 let legalTargets = [];
 let lastMove = null;
+
+// Maia state (matches app.js globals)
+let engine = window.engine || null;
+let maiaReady = false;
+let maiaLoading = false;
+let maiaLoadError = null;
+let maiaInitPromise = null;
 
 const boardEl = document.getElementById("board");
 const moveBarEl = document.getElementById("move-bar");
@@ -117,10 +126,92 @@ function renderMoveBar() {
   }
 }
 
-function handleSquareClick(square) {
-  if (isGameOver || game.game_over()) return;
+function initializeMaiaInBackground() {
+  if (maiaReady && engine) return Promise.resolve();
+  if (maiaInitPromise) return maiaInitPromise;
 
-  if (selectedSquare) {
+  maiaLoading = true;
+  maiaLoadError = null;
+
+  maiaInitPromise = (async () => {
+    try {
+      if (typeof MaiaTensor === "undefined" || typeof MaiaTensor.initMoveTables !== "function") {
+        throw new Error("MaiaTensor is not loaded.");
+      }
+
+      await MaiaTensor.initMoveTables("./data/");
+      engine = window.engine || engine;
+
+      if (!engine || typeof engine.evaluate !== "function") {
+        throw new Error("window.engine is not available after initializing move tables.");
+      }
+
+      maiaReady = true;
+      return true;
+    } catch (err) {
+      maiaReady = false;
+      maiaLoadError = err;
+      console.error("Maia failed to initialize:", err);
+      throw err;
+    } finally {
+      maiaLoading = false;
+      maiaInitPromise = null;
+    }
+  })();
+
+  return maiaInitPromise;
+}
+
+function waitForMaia() {
+  if (maiaReady && engine) return Promise.resolve();
+  if (maiaLoadError) return Promise.reject(maiaLoadError);
+  if (maiaInitPromise) return maiaInitPromise;
+  return initializeMaiaInBackground();
+}
+
+async function runMaiaTurn() {
+  if (isGameOver || game.game_over() || maiaThinking || game.turn() === playerColor) {
+    return;
+  }
+
+  maiaThinking = true;
+  try {
+    await waitForMaia();
+    if (isGameOver || game.game_over() || game.turn() === playerColor) return;
+
+    const evalResult = await engine.evaluate(game, maiaElo, maiaElo);
+    const uci = evalResult?.policy ? Object.keys(evalResult.policy)[0] : null;
+    if (!uci || uci.length < 4) {
+      throw new Error("Maia returned no valid move.");
+    }
+
+    const move = game.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.length > 4 ? uci.slice(4) : "q"
+    });
+
+    if (!move) {
+      throw new Error("Maia returned an illegal move: " + uci);
+    }
+
+    lastMove = { from: move.from, to: move.to };
+    renderBoard();
+    renderMoveBar();
+  } catch (err) {
+    console.error("Maia turn error:", err);
+  } finally {
+    maiaThinking = false;
+    if (!isGameOver && !game.game_over() && game.turn() !== playerColor) {
+      runMaiaTurn();
+    }
+  }
+}
+
+async function handleSquareClick(square) {
+  if (isGameOver || game.game_over() || maiaThinking) return;
+
+  if (selectedSquare && game.turn() === playerColor) {
     const move = game.move({
       from: selectedSquare,
       to: square,
@@ -133,12 +224,15 @@ function handleSquareClick(square) {
       legalTargets = [];
       renderBoard();
       renderMoveBar();
+
+      if (!game.game_over() && game.turn() !== playerColor) {
+        await runMaiaTurn();
+      }
       return;
     }
   }
 
   const piece = game.get(square);
-  // Only allow selecting pieces matching your assigned color on your turn
   if (piece && piece.color === playerColor && game.turn() === playerColor) {
     selectedSquare = square;
     legalTargets = game.moves({ square, verbose: true }).map((m) => m.to);
@@ -152,6 +246,10 @@ function handleSquareClick(square) {
 
 renderBoard();
 renderMoveBar();
+initializeMaiaInBackground().catch(() => {});
+if (game.turn() !== playerColor) {
+  runMaiaTurn();
+}
 
 function buttonSettings() {
 
@@ -173,6 +271,7 @@ function buttonResign() {
   if (isGameOver) return;
 
   isGameOver = true;
+  maiaThinking = false;
   selectedSquare = null;
   legalTargets = [];
   renderBoard();
@@ -182,6 +281,7 @@ function buttonResign() {
     id: Date.now(),
     date: new Date().toISOString(),
     playerColor,
+    maiaElo,
     result: playerColor === "w" ? "0-1" : "1-0",
     reason: "resignation",
     pgn: game.pgn(),
