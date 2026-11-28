@@ -23,11 +23,12 @@ let maiaElo = 250;
 let isFlipped = false;
 let isGameOver = false;
 let maiaThinking = false;
+let maiaTurnFailed = false;
 let selectedSquare = null;
 let legalTargets = [];
 let lastMove = null;
 
-// Maia state (matches app.js globals)
+// Maia state
 let engine = window.engine || null;
 let maiaReady = false;
 let maiaLoading = false;
@@ -135,11 +136,12 @@ function initializeMaiaInBackground() {
 
   maiaInitPromise = (async () => {
     try {
-      if (typeof MaiaTensor === "undefined" || typeof MaiaTensor.initMoveTables !== "function") {
+      const tensorRef = typeof MaiaTensor !== "undefined" ? MaiaTensor : window.MaiaTensor;
+      if (!tensorRef || typeof tensorRef.initMoveTables !== "function") {
         throw new Error("MaiaTensor is not loaded.");
       }
 
-      await MaiaTensor.initMoveTables("./data/");
+      await tensorRef.initMoveTables("./data/");
       engine = window.engine || engine;
 
       if (!engine || typeof engine.evaluate !== "function") {
@@ -147,6 +149,7 @@ function initializeMaiaInBackground() {
       }
 
       maiaReady = true;
+      maiaTurnFailed = false;
       return true;
     } catch (err) {
       maiaReady = false;
@@ -170,7 +173,7 @@ function waitForMaia() {
 }
 
 async function runMaiaTurn() {
-  if (isGameOver || game.game_over() || maiaThinking || game.turn() === playerColor) {
+  if (isGameOver || game.game_over() || maiaThinking || maiaTurnFailed || game.turn() === playerColor) {
     return;
   }
 
@@ -195,16 +198,15 @@ async function runMaiaTurn() {
       throw new Error("Maia returned an illegal move: " + uci);
     }
 
+    maiaTurnFailed = false;
     lastMove = { from: move.from, to: move.to };
     renderBoard();
     renderMoveBar();
   } catch (err) {
+    maiaTurnFailed = true;
     console.error("Maia turn error:", err);
   } finally {
     maiaThinking = false;
-    if (!isGameOver && !game.game_over() && game.turn() !== playerColor) {
-      runMaiaTurn();
-    }
   }
 }
 
@@ -219,6 +221,7 @@ async function handleSquareClick(square) {
     });
 
     if (move) {
+      maiaTurnFailed = false;
       lastMove = { from: move.from, to: move.to };
       selectedSquare = null;
       legalTargets = [];
