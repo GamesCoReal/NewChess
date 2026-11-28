@@ -28,6 +28,7 @@ let maiaTurnFailed = false;
 let selectedSquare = null;
 let legalTargets = [];
 let lastMove = null;
+let lastEndGameState = null;
 
 // Maia state
 let engine = window.engine || null;
@@ -45,7 +46,118 @@ function getPieceFilename(piece) {
   return `${colorName}_${typeName}${PIECE_EXT}`;
 }
 
+function countMovesBySide() {
+  const history = game.history({ verbose: true });
+  let yourMoves = 0;
+  let maiaMoves = 0;
+
+  for (const mv of history) {
+    if (mv.color === playerColor) {
+      yourMoves++;
+    } else {
+      maiaMoves++;
+    }
+  }
+
+  return { yourMoves, maiaMoves };
+}
+
+function ensureEndGamePopup() {
+  let popup = document.getElementById("endgame-popup");
+  if (popup) return popup;
+
+  popup = document.createElement("div");
+  popup.id = "endgame-popup";
+  popup.className = "endgame-popup hidden";
+  popup.innerHTML = `
+    <div class="endgame-card">
+      <div class="endgame-title" id="endgame-title"></div>
+      <div class="endgame-sub" id="endgame-sub"></div>
+      <div class="endgame-columns">
+        <div class="endgame-col">
+          <div class="endgame-col-title">You</div>
+          <div class="endgame-stat-row"><span>-%</span></div>
+          <div class="endgame-stat-row"><span>moves:</span><span id="endgame-you-moves">0</span></div>
+          <div class="endgame-stat-row"><span>Book:</span><span id="endgame-you-book"></span></div>
+          <div class="endgame-stat-row"><span>Excellent:</span><span id="endgame-you-excellent"></span></div>
+        </div>
+        <div class="endgame-col">
+          <div class="endgame-col-title">Maia</div>
+          <div class="endgame-stat-row"><span>-%</span></div>
+          <div class="endgame-stat-row"><span>moves:</span><span id="endgame-maia-moves">0</span></div>
+          <div class="endgame-stat-row"><span>Book:</span><span id="endgame-maia-book"></span></div>
+          <div class="endgame-stat-row"><span>Excellent:</span><span id="endgame-maia-excellent"></span></div>
+        </div>
+      </div>
+      <button type="button" class="endgame-close-btn" id="endgame-close-btn">Close</button>
+    </div>
+  `;
+
+  popup.querySelector("#endgame-close-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    popup.classList.add("hidden");
+  });
+
+  boardEl.appendChild(popup);
+  return popup;
+}
+
+// winnerColor: "w" | "b" | "d"
+// how: "r" | "c" | "d" | "d"
+function endGame(winnerColor, how) {
+  isGameOver = true;
+  maiaThinking = false;
+  selectedSquare = null;
+  legalTargets = [];
+  lastEndGameState = { winnerColor, how };
+
+  const popup = ensureEndGamePopup();
+  const { yourMoves, maiaMoves } = countMovesBySide();
+
+  const titleEl = popup.querySelector("#endgame-title");
+  const subEl = popup.querySelector("#endgame-sub");
+
+  if (winnerColor === "d" || how === "d" || how === "d") {
+    titleEl.textContent = "d";
+  } else if (winnerColor === "w") {
+    titleEl.textContent = "White wins";
+  } else if (winnerColor === "b") {
+    titleEl.textContent = "Black wins";
+  } else {
+    titleEl.textContent = "Game over";
+  }
+
+  subEl.textContent = how ? `by ${how}` : "";
+
+  popup.querySelector("#endgame-you-moves").textContent = String(yourMoves);
+  popup.querySelector("#endgame-maia-moves").textContent = String(maiaMoves);
+  popup.querySelector("#endgame-you-book").textContent = "";
+  popup.querySelector("#endgame-you-excellent").textContent = "";
+  popup.querySelector("#endgame-maia-book").textContent = "";
+  popup.querySelector("#endgame-maia-excellent").textContent = "";
+
+  popup.classList.remove("hidden");
+}
+
+function checkAndHandleGameOver() {
+  if (!game.game_over()) return false;
+
+  if (game.in_checkmate()) {
+    const winner = game.turn() === "w" ? "b" : "w";
+    endGame(winner, "c");
+  } else if (game.in_stalemate()) {
+    endGame("d", "d");
+  } else {
+    endGame("d", "d");
+  }
+
+  return true;
+}
+
 function renderBoard() {
+  const existingPopup = document.getElementById("endgame-popup");
+  const wasPopupVisible = existingPopup && !existingPopup.classList.contains("hidden");
+
   boardEl.innerHTML = "";
   const position = game.board();
 
@@ -102,6 +214,10 @@ function renderBoard() {
       boardEl.appendChild(sq);
     });
   });
+
+  if (isGameOver && lastEndGameState && wasPopupVisible) {
+    endGame(lastEndGameState.winnerColor, lastEndGameState.how);
+  }
 }
 
 function renderMoveBar() {
@@ -214,6 +330,7 @@ async function runMaiaTurn() {
     lastMove = { from: move.from, to: move.to };
     renderBoard();
     renderMoveBar();
+    checkAndHandleGameOver();
   } catch (err) {
     maiaTurnFailed = true;
     console.error("Maia turn error:", err);
@@ -241,7 +358,9 @@ async function handleSquareClick(square) {
       renderBoard();
       renderMoveBar();
 
-      if (!game.game_over() && game.turn() !== playerColor) {
+      if (checkAndHandleGameOver()) return;
+
+      if (game.turn() !== playerColor) {
         await runMaiaTurn();
       }
       return;
@@ -286,10 +405,8 @@ function buttonOpenings() {
 function buttonResign() {
   if (isGameOver) return;
 
-  isGameOver = true;
-  maiaThinking = false;
-  selectedSquare = null;
-  legalTargets = [];
+  const winnerColor = playerColor === "w" ? "b" : "w";
+  endGame(winnerColor, "r");
   renderBoard();
 
   const existingGames = JSON.parse(localStorage.getItem(SAVED_GAMES_KEY) || "[]");
