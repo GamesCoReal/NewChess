@@ -1,18 +1,17 @@
 (function (app) {
   // =========================================================================
   // WDL DELTA THRESHOLDS (adjust freely to tune move classification)
-  // delta = postWinProb - preWinProb (from the moving side's perspective)
   // =========================================================================
   const WDL_THRESHOLDS = {
-    blunder: -0.18,    // delta <= -0.18
-    miss: -0.09,       // delta <= -0.09
-    inaccuracy: -0.03, // delta < -0.03
-    great: 0.03,       // delta >= 0.03
-    excellent: 0.07,   // delta >= 0.07
-    best: 0.12,        // delta >= 0.12 (or top Maia policy move with bestMinTopDelta)
-    brilliant: 0.15,   // delta >= 0.15
+    blunder: -0.18,
+    miss: -0.09,
+    inaccuracy: -0.03,
+    great: 0.03,
+    excellent: 0.07,
+    best: 0.12,
+    brilliant: 0.15,
     bestMinTopDelta: 0.04,
-    bookMaxPly: 8      // first N half-moves eligible as book moves
+    bookMaxPly: 8
   };
 
   function ensureReviewBar() {
@@ -23,25 +22,21 @@
     bar.id = "review-controls";
     bar.className = "review-controls hidden";
     bar.innerHTML = `
-      <button type="button" class="btn btn-pill" id="review-back-btn">Back</button>
+      <button type="button" class="btn btn-pill" id="review-hint-btn">Hint</button>
       <div class="review-fraction" aria-label="Move progress">
         <span class="review-num" id="review-num">0</span>
         <span class="review-den" id="review-den">0</span>
       </div>
-      <button type="button" class="btn btn-pill" id="review-forward-btn">Forward</button>
-      <button type="button" class="btn btn-pill" id="review-exit-btn">Play</button>
+      <button type="button" class="btn btn-pill" id="review-flip-btn">Flip</button>
     `;
 
-    bar.querySelector("#review-back-btn").addEventListener("click", () => {
-      app.review.stepBackward();
+    bar.querySelector("#review-hint-btn").addEventListener("click", () => {
+      app.review.showHint();
     });
 
-    bar.querySelector("#review-forward-btn").addEventListener("click", () => {
-      app.review.stepForward();
-    });
-
-    bar.querySelector("#review-exit-btn").addEventListener("click", () => {
-      app.review.exitReview();
+    bar.querySelector("#review-flip-btn").addEventListener("click", () => {
+      app.isFlipped = !app.isFlipped;
+      app.renderBoard();
     });
 
     if (app.moveBarEl && app.moveBarEl.parentNode) {
@@ -178,6 +173,14 @@
     stats: {
       you: createEmptyStats(),
       maia: createEmptyStats()
+    },
+
+    showHint() {
+      const nextMove = this.moves?.[this.index];
+      if (!nextMove) return;
+      app.selectedSquare = nextMove.from;
+      app.legalTargets = [nextMove.to];
+      app.renderBoard();
     },
 
     async prepareReview(pgn, moveIntervalMs = 0, show = true) {
@@ -323,6 +326,8 @@
 
       const prevMove = this.index > 0 ? this.moves[this.index - 1] : null;
       app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
+      app.selectedSquare = null;
+      app.legalTargets = [];
 
       updateReviewFraction();
       app.renderBoard();
@@ -341,6 +346,8 @@
       const postFen = this.game.fen();
       this.index++;
       app.lastMove = { from: applied.from, to: applied.to };
+      app.selectedSquare = null;
+      app.legalTargets = [];
 
       updateReviewFraction();
       app.renderBoard();
@@ -362,7 +369,7 @@
       this.showBoard = true;
 
       document.getElementById("review-controls")?.classList.add("hidden");
-      app.mode = "chess";
+      app.mode = document.body?.dataset?.mode || "chess";
       app.selectedSquare = null;
       app.legalTargets = [];
       app.lastMove = null;

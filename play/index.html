@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Play Chess</title>
+  <link rel="stylesheet" href="../scr/base.css" />
+  <link rel="stylesheet" href="./play.css" />
+  <link rel="stylesheet" href="../review/review.css" />
+</head>
+<body data-mode="chess" data-root="../">
+  <div class="top-nav">
+    <button type="button" class="btn btn-pill" onclick="buttonChess()">Chess</button>
+    <button type="button" class="btn btn-pill" onclick="buttonPuzzles()">Puzzle</button>
+    <button type="button" class="btn btn-pill" onclick="buttonOpenings()">Openings</button>
+    <button type="button" class="btn btn-pill" onclick="buttonSettings()">Settings</button>
+    <button type="button" class="btn btn-pill" onclick="buttonResign()">Resign</button>
+    <button type="button" class="btn btn-pill" onclick="buttonDraw()">Draw</button>
+    <button type="button" class="btn btn-pill" onclick="buttonFlip()">Flip</button>
+  </div>
+
+  <div id="board" class="board"></div>
+  <div class="move-bar" id="move-bar"></div>
+  <div class="cards-row" id="cards-row"></div>
+
+  <script src="../scr/chess.min.js"></script>
+  <script src="../engines/maia3/maia-tensor.js"></script>
+  <script src="../engines/maia3/maia-engine.js"></script>
+
+  <script src="../scr/state.js"></script>
+  <script src="../review/review.js"></script>
+  <script src="./play.js"></script>
+</body>
+</html>
