@@ -72,15 +72,20 @@
 
   function applyStatsToPopup(popup) {
     const s = getCurrentComputedStats();
-    popup.querySelector("#endgame-you-book").textContent = String(s.youB);
-    popup.querySelector("#endgame-you-miss").textContent = String(s.youM);
-    popup.querySelector("#endgame-you-blunder").textContent = String(s.youX);
-    popup.querySelector("#endgame-you-avg-delta").textContent = `WDL Δ ${s.youAvgDelta}`;
+    const setText = (id, val) => {
+      const el = popup.querySelector(id);
+      if (el) el.textContent = val;
+    };
 
-    popup.querySelector("#endgame-maia-book").textContent = String(s.maiaB);
-    popup.querySelector("#endgame-maia-miss").textContent = String(s.maiaM);
-    popup.querySelector("#endgame-maia-blunder").textContent = String(s.maiaX);
-    popup.querySelector("#endgame-maia-avg-delta").textContent = `WDL Δ ${s.maiaAvgDelta}`;
+    setText("#endgame-you-book", String(s.youB));
+    setText("#endgame-you-miss", String(s.youM));
+    setText("#endgame-you-blunder", String(s.youX));
+    setText("#endgame-you-avg-delta", `WDL Δ ${s.youAvgDelta}`);
+
+    setText("#endgame-maia-book", String(s.maiaB));
+    setText("#endgame-maia-miss", String(s.maiaM));
+    setText("#endgame-maia-blunder", String(s.maiaX));
+    setText("#endgame-maia-avg-delta", `WDL Δ ${s.maiaAvgDelta}`);
   }
 
   function saveFinishedGameRecord(winnerColor, how) {
@@ -247,7 +252,9 @@
       reviewGameFromEndgame();
     });
 
-    app.boardEl.appendChild(popup);
+    if (app.boardEl) {
+      app.boardEl.appendChild(popup);
+    }
     return popup;
   }
 
@@ -265,19 +272,21 @@
     const subEl = popup.querySelector("#endgame-sub");
 
     if (winnerColor === "draw" || how === "stalemate" || how === "draw") {
-      titleEl.textContent = "Draw";
+      if (titleEl) titleEl.textContent = "Draw";
     } else if (winnerColor === "w") {
-      titleEl.textContent = "White wins";
+      if (titleEl) titleEl.textContent = "White wins";
     } else if (winnerColor === "b") {
-      titleEl.textContent = "Black wins";
-    } else {
+      if (titleEl) titleEl.textContent = "Black wins";
+    } else if (titleEl) {
       titleEl.textContent = "Game over";
     }
 
-    subEl.textContent = how ? `by ${how}` : "";
+    if (subEl) subEl.textContent = how ? `by ${how}` : "";
 
-    popup.querySelector("#endgame-you-moves").textContent = String(yourMoves);
-    popup.querySelector("#endgame-maia-moves").textContent = String(maiaMoves);
+    const youMovesEl = popup.querySelector("#endgame-you-moves");
+    const maiaMovesEl = popup.querySelector("#endgame-maia-moves");
+    if (youMovesEl) youMovesEl.textContent = String(yourMoves);
+    if (maiaMovesEl) maiaMovesEl.textContent = String(maiaMoves);
     applyStatsToPopup(popup);
 
     popup.classList.remove("hidden");
@@ -321,8 +330,9 @@
           throw new Error("window.engine is not available.");
         }
 
+        const root = app.rootPrefix || "../";
         await Promise.all([
-          tensorRef.initMoveTables(`${app.rootPrefix}engines/maia3/data/`),
+          tensorRef.initMoveTables(`${root}engines/maia3/data/`),
           typeof engine.load === "function" ? engine.load() : Promise.resolve()
         ]);
 
@@ -474,13 +484,13 @@
       app.review?.exitReview?.();
       return;
     }
-    window.location.href = `${app.rootPrefix}play/index.html`;
+    window.location.href = `${app.rootPrefix || "../"}play/`;
   };
   window.buttonPuzzles = function () {
-    window.location.href = `${app.rootPrefix}puzzle/index.html`;
+    window.location.href = `${app.rootPrefix || "../"}puzzle/`;
   };
   window.buttonOpenings = function () {
-    window.location.href = `${app.rootPrefix}openings/index.html`;
+    window.location.href = `${app.rootPrefix || "../"}openings/`;
   };
   window.chessModeButtons = function () {};
 
