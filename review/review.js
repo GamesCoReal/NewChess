@@ -184,8 +184,20 @@
   // =========================================================================
   // STOCKFISH 19 INTEGRATION (engines/stockfish19/)
   // =========================================================================
+  function getStockfishBaseDirs() {
+    const root = getRootPrefix();
+    return Array.from(
+      new Set([
+        `${root}engines/stockfish19/`,
+        `./engines/stockfish19/`,
+        `../engines/stockfish19/`,
+        `/NewChess/engines/stockfish19/`
+      ])
+    );
+  }
+
   function loadEvaluatorScriptIfNeeded() {
-    return new Promise((resolve) => {
+    return new Promise(async (resolve) => {
       if (
         window.StockfishEvaluator ||
         window.stockfishEvaluator ||
@@ -196,12 +208,82 @@
         return;
       }
 
-      const root = getRootPrefix();
-      const script = document.createElement("script");
-      script.src = `${root}engines/stockfish19/stockfish-evaluator.js`;
-      script.onload = () => resolve(true);
-      script.onerror = () => resolve(false);
-      document.head.appendChild(script);
+      const dirs = getStockfishBaseDirs();
+      for (const dir of dirs) {
+        const srcUrl = `${dir}stockfish-evaluator.js`;
+        try {
+          const probe = await fetch(srcUrl, { cache: "no-store" });
+          if (!probe.ok) continue;
+          const ct = (probe.headers.get("content-type") || "").toLowerCase();
+          if (ct.includes("text/html")) continue;
+
+          const loaded = await new Promise((r) => {
+            const script = document.createElement("script");
+            script.src = srcUrl;
+            script.onload = () => r(true);
+            script.onerror = () => r(false);
+            document.head.appendChild(script);
+          });
+          if (loaded) {
+            resolve(true);
+            return;
+          }
+        } catch {
+          // Try next path
+        }
+      }
+
+      resolve(false);
+    });
+  }
+
+  function createEngineWorker(workerPath) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (worker) => {
+        if (settled) return;
+        settled = true;
+        resolve(worker || null);
+      };
+
+      try {
+        const w = new Worker(workerPath);
+        const timeout = setTimeout(() => {
+          try {
+            w.terminate();
+          } catch {}
+          finish(null);
+        }, 7000);
+
+        w.onmessage = (e) => {
+          const payload = e.data;
+          const line =
+            typeof payload === "string"
+              ? payload
+              : payload && typeof payload.line === "string"
+              ? payload.line
+              : "";
+          if (line.includes("uciok") || line.includes("readyok")) {
+            clearTimeout(timeout);
+            try {
+              w.postMessage("isready");
+            } catch {}
+            finish(w);
+          }
+        };
+
+        w.onerror = () => {
+          clearTimeout(timeout);
+          try {
+            w.terminate();
+          } catch {}
+          finish(null);
+        };
+
+        w.postMessage("uci");
+      } catch {
+        finish(null);
+      }
     });
   }
 
@@ -210,7 +292,6 @@
     if (sfInitPromise) return sfInitPromise;
 
     sfInitPromise = (async () => {
-      const root = getRootPrefix();
       await loadEvaluatorScriptIfNeeded();
 
       const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
@@ -218,63 +299,54 @@
         try {
           if (typeof evalObj.init === "function") await evalObj.init();
           else if (typeof evalObj.load === "function") await evalObj.load();
-          sfUsingEvaluator = true;
-          sfReady = true;
-          sfInitPromise = null;
-          return true;
+
+          if (
+            typeof evalObj.evaluate === "function" ||
+            typeof evalObj.analyze === "function" ||
+            typeof evalObj.evaluateFen === "function"
+          ) {
+            sfUsingEvaluator = true;
+            sfReady = true;
+            sfInitPromise = null;
+            return true;
+          }
         } catch {
           // Fall through to direct Worker initialization
         }
       }
 
-      const workerCandidates = [
-        `${root}engines/stockfish19/stockfish19-lite-single.js`,
-        `${root}engines/stockfish19/stockfish19.js`
+      const dirs = getStockfishBaseDirs();
+      const workerNames = [
+        "stockfish19-lite-single.js",
+        "stockfish19.js",
+        "stockfish.js"
       ];
 
-      return new Promise((resolve) => {
-        let idx = 0;
-        const tryNext = () => {
-          if (idx >= workerCandidates.length) {
-            sfInitPromise = null;
-            resolve(false);
-            return;
-          }
-          const workerPath = workerCandidates[idx++];
+      for (const dir of dirs) {
+        for (const name of workerNames) {
+          const workerPath = `${dir}${name}`;
           try {
-            const w = new Worker(workerPath);
-            const timeout = setTimeout(() => {
-              w.terminate();
-              tryNext();
-            }, 6000);
+            const probe = await fetch(workerPath, { cache: "no-store" });
+            if (!probe.ok) continue;
+            const ct = (probe.headers.get("content-type") || "").toLowerCase();
+            if (ct.includes("text/html")) continue;
 
-            w.onmessage = (e) => {
-              const line = typeof e.data === "string" ? e.data : "";
-              if (line.includes("uciok")) {
-                clearTimeout(timeout);
-                sfWorker = w;
-                sfUsingEvaluator = false;
-                sfReady = true;
-                sfInitPromise = null;
-                w.postMessage("isready");
-                resolve(true);
-              }
-            };
-
-            w.onerror = () => {
-              clearTimeout(timeout);
-              w.terminate();
-              tryNext();
-            };
-
-            w.postMessage("uci");
+            const w = await createEngineWorker(workerPath);
+            if (w) {
+              sfWorker = w;
+              sfUsingEvaluator = false;
+              sfReady = true;
+              sfInitPromise = null;
+              return true;
+            }
           } catch {
-            tryNext();
+            // Try next candidate
           }
-        };
+        }
+      }
 
-        tryNext();
-      });
+      sfInitPromise = null;
+      return false;
     })();
 
     return sfInitPromise;
@@ -293,6 +365,34 @@
     const pawns = (whiteCp / 100).toFixed(1);
     const label = whiteCp > 0 ? `+${pawns}` : `${pawns}`;
     return { whiteWinPct, label };
+  }
+
+  function normalizeEvaluatorResult(turn, raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const bestMove = raw.bestMove || raw.bestmove || raw.move || raw.pv?.[0] || null;
+    const mate = typeof raw.mate === "number" ? raw.mate : null;
+
+    if (typeof raw.whiteWinPct === "number") {
+      const label =
+        raw.label ||
+        formatSfScore(
+          "w",
+          typeof raw.whiteCp === "number" ? raw.whiteCp : 0,
+          mate
+        ).label;
+      return { whiteWinPct: raw.whiteWinPct, label, bestMove };
+    }
+
+    const cp =
+      typeof raw.cp === "number"
+        ? raw.cp
+        : typeof raw.score === "number"
+        ? raw.score
+        : typeof raw.eval === "number"
+        ? Math.round(raw.eval * 100)
+        : 0;
+    const formatted = formatSfScore(turn, cp, mate);
+    return { ...formatted, bestMove };
   }
 
   function evaluateStockfishFen(fen, depth = REVIEW_THRESHOLDS.sfDepth) {
@@ -330,21 +430,13 @@
                   ? await evalObj.evaluate(fen, depth)
                   : typeof evalObj.analyze === "function"
                   ? await evalObj.analyze(fen, depth)
+                  : typeof evalObj.evaluateFen === "function"
+                  ? await evalObj.evaluateFen(fen, depth)
                   : null;
 
-              if (raw) {
-                const bestMove = raw.bestMove || raw.bestmove || raw.move || null;
-                const mate = typeof raw.mate === "number" ? raw.mate : null;
-                const cp =
-                  typeof raw.cp === "number"
-                    ? raw.cp
-                    : typeof raw.score === "number"
-                    ? raw.score
-                    : typeof raw.eval === "number"
-                    ? Math.round(raw.eval * 100)
-                    : 0;
-                const formatted = formatSfScore(turn, cp, mate);
-                resolve({ ...formatted, bestMove });
+              const normalized = normalizeEvaluatorResult(turn, raw);
+              if (normalized) {
+                resolve(normalized);
                 return;
               }
             } catch {
@@ -359,9 +451,29 @@
 
           let latestCp = 0;
           let latestMate = null;
+          let finished = false;
+
+          const done = (result) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(searchTimeout);
+            sfWorker.removeEventListener("message", onMsg);
+            resolve(result);
+          };
+
+          const searchTimeout = setTimeout(() => {
+            const formatted = formatSfScore(turn, latestCp, latestMate);
+            done({ ...formatted, bestMove: null });
+          }, 8000);
 
           const onMsg = (e) => {
-            const line = typeof e.data === "string" ? e.data : "";
+            const payload = e.data;
+            const line =
+              typeof payload === "string"
+                ? payload
+                : payload && typeof payload.line === "string"
+                ? payload.line
+                : "";
             const mateMatch = line.match(/score mate (-?\d+)/);
             const cpMatch = line.match(/score cp (-?\d+)/);
 
@@ -374,15 +486,15 @@
             }
 
             if (line.startsWith("bestmove")) {
-              sfWorker.removeEventListener("message", onMsg);
               const bestMatch = line.match(/^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
               const bestMove = bestMatch ? bestMatch[1] : null;
               const formatted = formatSfScore(turn, latestCp, latestMate);
-              resolve({ ...formatted, bestMove });
+              done({ ...formatted, bestMove });
             }
           };
 
           sfWorker.addEventListener("message", onMsg);
+          sfWorker.postMessage("ucinewgame");
           sfWorker.postMessage(`position fen ${fen}`);
           sfWorker.postMessage(`go depth ${depth}`);
         })
