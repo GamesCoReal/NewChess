@@ -18,6 +18,10 @@
   let maiaInitPromise = null;
   let maiaReady = false;
 
+  let sfWorker = null;
+  let sfReady = false;
+  let sfInitPromise = null;
+
   async function ensureMaiaReady() {
     if (maiaReady && window.engine) return true;
     if (maiaInitPromise) return maiaInitPromise;
@@ -52,6 +56,162 @@
     })();
 
     return maiaInitPromise;
+  }
+
+  function ensureStockfishReady() {
+    if (sfReady && sfWorker) return Promise.resolve(true);
+    if (sfInitPromise) return sfInitPromise;
+
+    sfInitPromise = new Promise((resolve) => {
+      const root = app.rootPrefix || "../";
+      const candidates = [
+        `${root}engines/stockfish/stockfish.js`,
+        `${root}engines/stockfish/stockfish-nnue-16.js`,
+        `${root}engines/stockfish.js`
+      ];
+
+      let idx = 0;
+      const tryNext = () => {
+        if (idx >= candidates.length) {
+          sfInitPromise = null;
+          resolve(false);
+          return;
+        }
+        const workerPath = candidates[idx++];
+        try {
+          const w = new Worker(workerPath);
+          const timeout = setTimeout(() => {
+            w.terminate();
+            tryNext();
+          }, 4000);
+
+          w.onmessage = (e) => {
+            const line = typeof e.data === "string" ? e.data : "";
+            if (line.includes("uciok")) {
+              clearTimeout(timeout);
+              sfWorker = w;
+              sfReady = true;
+              sfInitPromise = null;
+              resolve(true);
+            }
+          };
+
+          w.onerror = () => {
+            clearTimeout(timeout);
+            w.terminate();
+            tryNext();
+          };
+
+          w.postMessage("uci");
+        } catch {
+          tryNext();
+        }
+      };
+
+      tryNext();
+    });
+
+    return sfInitPromise;
+  }
+
+  function evaluateStockfishFen(fen, depth = 12) {
+    return new Promise(async (resolve) => {
+      const ok = await ensureStockfishReady();
+      if (!ok || !sfWorker) {
+        resolve(null);
+        return;
+      }
+
+      const pos = new Chess(fen);
+      if (pos.game_over()) {
+        if (pos.in_checkmate()) {
+          const whiteWins = pos.turn() === "b";
+          resolve({ whiteWinPct: whiteWins ? 100 : 0, label: whiteWins ? "M0" : "-M0" });
+        } else {
+          resolve({ whiteWinPct: 50, label: "0.0" });
+        }
+        return;
+      }
+
+      const turn = pos.turn();
+      let latestCp = 0;
+      let latestMate = null;
+
+      const onMsg = (e) => {
+        const line = typeof e.data === "string" ? e.data : "";
+        const mateMatch = line.match(/score mate (-?\d+)/);
+        const cpMatch = line.match(/score cp (-?\d+)/);
+
+        if (mateMatch) {
+          latestMate = parseInt(mateMatch[1], 10);
+          latestCp = null;
+        } else if (cpMatch) {
+          latestCp = parseInt(cpMatch[1], 10);
+          latestMate = null;
+        }
+
+        if (line.startsWith("bestmove")) {
+          sfWorker.removeEventListener("message", onMsg);
+          if (latestMate !== null) {
+            const whiteMate = turn === "w" ? latestMate : -latestMate;
+            const whiteWinPct = whiteMate > 0 ? 100 : 0;
+            const label = whiteMate > 0 ? `M${whiteMate}` : `-M${Math.abs(whiteMate)}`;
+            resolve({ whiteWinPct, label });
+          } else {
+            const whiteCp = turn === "w" ? latestCp : -latestCp;
+            const whiteWinPct = 100 / (1 + Math.exp(-0.00368208 * whiteCp));
+            const pawns = (whiteCp / 100).toFixed(1);
+            const label = whiteCp > 0 ? `+${pawns}` : `${pawns}`;
+            resolve({ whiteWinPct, label });
+          }
+        }
+      };
+
+      sfWorker.addEventListener("message", onMsg);
+      sfWorker.postMessage(`position fen ${fen}`);
+      sfWorker.postMessage(`go depth ${depth}`);
+    });
+  }
+
+  function updateEvalBarsDisplay(maiaWhiteWinProb, sfInfo) {
+    const playerIsBottom = app.isFlipped ? app.playerColor === "b" : app.playerColor === "w";
+    const bottomSideIsWhite = playerIsBottom;
+
+    const maiaFill = document.getElementById("maia-eval-fill");
+    const maiaScore = document.getElementById("maia-eval-score");
+    if (maiaFill && maiaScore && typeof maiaWhiteWinProb === "number") {
+      const whitePct = Math.max(0, Math.min(100, maiaWhiteWinProb * 100));
+      const fillPct = bottomSideIsWhite ? whitePct : 100 - whitePct;
+      maiaFill.style.height = `${fillPct.toFixed(1)}%`;
+      maiaScore.textContent = `${Math.round(whitePct)}%`;
+    }
+
+    const sfFill = document.getElementById("sf-eval-fill");
+    const sfScore = document.getElementById("sf-eval-score");
+    if (sfFill && sfScore && sfInfo) {
+      const fillPct = bottomSideIsWhite ? sfInfo.whiteWinPct : 100 - sfInfo.whiteWinPct;
+      sfFill.style.height = `${Math.max(0, Math.min(100, fillPct)).toFixed(1)}%`;
+      sfScore.textContent = sfInfo.label;
+    }
+  }
+
+  async function refreshEvalBarsForFen(fen) {
+    const pos = new Chess(fen);
+    let maiaWhiteWinProb = 0.5;
+
+    const ready = await ensureMaiaReady();
+    if (ready && window.engine) {
+      if (pos.game_over()) {
+        maiaWhiteWinProb = pos.in_checkmate() ? (pos.turn() === "b" ? 1 : 0) : 0.5;
+      } else {
+        const res = await window.engine.evaluate(pos, app.yourElo, app.maiaElo);
+        const turnWin = typeof res?.value === "number" ? res.value : 0.5;
+        maiaWhiteWinProb = pos.turn() === "w" ? turnWin : 1 - turnWin;
+      }
+    }
+
+    const sfInfo = await evaluateStockfishFen(fen, 12);
+    updateEvalBarsDisplay(maiaWhiteWinProb, sfInfo);
   }
 
   function updateReviewFraction() {
@@ -148,6 +308,12 @@
     const verdictEl = document.getElementById("review-move-verdict");
     if (logToConsole && verdictEl) {
       verdictEl.textContent = `${moveObj.san}: ${ratingLabel} (${pctChange})`;
+    }
+
+    if (logToConsole) {
+      const maiaWhiteWin = moverColor === "w" ? postWin : 1 - postWin;
+      const sfInfo = await evaluateStockfishFen(postFen, 12);
+      updateEvalBarsDisplay(maiaWhiteWin, sfInfo);
     }
 
     return { ratingLabel, delta, preWin, postWin, isBook };
@@ -300,6 +466,7 @@
           updateReviewFraction();
           app.renderBoard();
           app.renderMoveBar();
+          await refreshEvalBarsForFen(sweepGame.fen());
         } else {
           app.mode = prevMode;
         }
@@ -316,7 +483,7 @@
       }
     },
 
-    stepBackward() {
+    async stepBackward() {
       if (!this.game || this.preparing || this.index <= 0) return;
       this.game.undo();
       this.index--;
@@ -327,6 +494,7 @@
       updateReviewFraction();
       app.renderBoard();
       app.renderMoveBar();
+      await refreshEvalBarsForFen(this.game.fen());
     },
 
     async stepForward() {
@@ -373,14 +541,17 @@
     document.getElementById("review-forward-btn")?.addEventListener("click", () => {
       app.review.stepForward();
     });
-    document.getElementById("review-flip-btn")?.addEventListener("click", () => {
+    document.getElementById("review-flip-btn")?.addEventListener("click", async () => {
       app.isFlipped = !app.isFlipped;
       app.renderBoard();
+      const activeFen = app.review.game ? app.review.game.fen() : app.game.fen();
+      await refreshEvalBarsForFen(activeFen);
     });
 
     app.renderBoard();
     app.renderMoveBar();
     ensureMaiaReady().catch(() => {});
+    ensureStockfishReady().catch(() => {});
 
     try {
       const handoffRaw = localStorage.getItem(app.REVIEW_HANDOFF_KEY);

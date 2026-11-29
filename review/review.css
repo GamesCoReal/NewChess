@@ -3,3 +3,48 @@
   font-weight: 700;
   color: #aeb5be;
 }
+
+.eval-bars {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.eval-bar {
+  position: relative;
+  width: 22px;
+  background: #23262b;
+  border-radius: 3px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.eval-bar-maia {
+  border: 2px solid #3b82f6;
+}
+
+.eval-bar-stockfish {
+  border: 2px solid #ef4444;
+}
+
+.eval-fill {
+  width: 100%;
+  background: #e8eaed;
+  transition: height 0.2s ease;
+}
+
+.eval-score {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  text-align: center;
+  font-size: 0.56rem;
+  font-weight: 800;
+  line-height: 1;
+  color: #141517;
+  text-shadow: 0 0 2px rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+}

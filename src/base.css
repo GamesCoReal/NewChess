@@ -72,9 +72,17 @@ body {
   padding: 2px 2px;
 }
 
+.board-stage {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+}
+
 #board {
   position: relative;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   aspect-ratio: 1 / 1;
   display: grid;
   grid-template-columns: repeat(8, 1fr);
