@@ -20,7 +20,6 @@
       miss: "miss.png",
       mistake: "mistake.png"
     },
-    SAVED_GAMES_KEY: "chess_saved_games",
     REVIEW_HANDOFF_KEY: "chess_review_handoff",
     COLOR_MAP: { w: "white", b: "black" },
     TYPE_MAP: {
@@ -39,7 +38,6 @@
     maiaVersion: "Maia 3",
     isFlipped: false,
     isGameOver: false,
-    gameLogged: false,
     maiaThinking: false,
     maiaTurnInFlight: false,
     maiaTurnFailed: false,
@@ -47,11 +45,14 @@
     legalTargets: [],
     lastMove: null,
     activeRating: null,
+    bestMoveArrows: {
+      maia: null,
+      stockfish: null
+    },
     lastEndGameState: null,
 
     boardEl: document.getElementById("board"),
     moveBarEl: document.getElementById("move-bar"),
-    cardsRowEl: document.getElementById("cards-row"),
 
     getPieceFilename(piece) {
       return `${this.COLOR_MAP[piece.color]}_${this.TYPE_MAP[piece.type]}${this.PIECE_EXT}`;
@@ -65,6 +66,92 @@
       if (this.mode === "review" && this.review?.game) return this.review.game;
       if (this.mode === "puzzles" && this.puzzles?.game) return this.puzzles.game;
       return this.game;
+    },
+
+    squareToCenterPercent(square) {
+      if (!square || square.length < 2) return null;
+      const fileIdx = square.charCodeAt(0) - 97;
+      const rankIdx = parseInt(square[1], 10) - 1;
+      if (fileIdx < 0 || fileIdx > 7 || rankIdx < 0 || rankIdx > 7) return null;
+
+      const col = this.isFlipped ? 7 - fileIdx : fileIdx;
+      const row = this.isFlipped ? rankIdx : 7 - rankIdx;
+      return {
+        x: (col + 0.5) * 12.5,
+        y: (row + 0.5) * 12.5
+      };
+    },
+
+    renderBoardArrows() {
+      if (!this.boardEl) return;
+      const maiaUci = this.bestMoveArrows?.maia;
+      const sfUci = this.bestMoveArrows?.stockfish;
+      if (!maiaUci && !sfUci) return;
+
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("class", "board-arrows-svg");
+      svg.setAttribute("viewBox", "0 0 100 100");
+
+      const defs = document.createElementNS(ns, "defs");
+      const addMarker = (id, color) => {
+        const marker = document.createElementNS(ns, "marker");
+        marker.setAttribute("id", id);
+        marker.setAttribute("markerWidth", "4");
+        marker.setAttribute("markerHeight", "4");
+        marker.setAttribute("refX", "2.6");
+        marker.setAttribute("refY", "2");
+        marker.setAttribute("orient", "auto");
+        const poly = document.createElementNS(ns, "polygon");
+        poly.setAttribute("points", "0 0, 4 2, 0 4");
+        poly.setAttribute("fill", color);
+        marker.appendChild(poly);
+        defs.appendChild(marker);
+      };
+
+      addMarker("arrow-head-maia", "#3b82f6");
+      addMarker("arrow-head-sf", "#ef4444");
+      svg.appendChild(defs);
+
+      const drawArrow = (uci, color, markerId, offset = 0) => {
+        if (!uci || uci.length < 4) return;
+        const start = this.squareToCenterPercent(uci.slice(0, 2));
+        const end = this.squareToCenterPercent(uci.slice(2, 4));
+        if (!start || !end) return;
+
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.1) return;
+
+        const ux = dx / len;
+        const uy = dy / len;
+        const px = -uy * offset;
+        const py = ux * offset;
+
+        const x1 = start.x + ux * 2.4 + px;
+        const y1 = start.y + uy * 2.4 + py;
+        const x2 = end.x - ux * 3.2 + px;
+        const y2 = end.y - uy * 3.2 + py;
+
+        const line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", x1.toFixed(2));
+        line.setAttribute("y1", y1.toFixed(2));
+        line.setAttribute("x2", x2.toFixed(2));
+        line.setAttribute("y2", y2.toFixed(2));
+        line.setAttribute("stroke", color);
+        line.setAttribute("stroke-width", "1.9");
+        line.setAttribute("stroke-linecap", "round");
+        line.setAttribute("stroke-opacity", "0.88");
+        line.setAttribute("marker-end", `url(#${markerId})`);
+        svg.appendChild(line);
+      };
+
+      const sameMove = maiaUci && sfUci && maiaUci.slice(0, 4) === sfUci.slice(0, 4);
+      if (maiaUci) drawArrow(maiaUci, "#3b82f6", "arrow-head-maia", sameMove ? -0.9 : 0);
+      if (sfUci) drawArrow(sfUci, "#ef4444", "arrow-head-sf", sameMove ? 0.9 : 0);
+
+      this.boardEl.appendChild(svg);
     },
 
     renderBoard() {
@@ -137,6 +224,8 @@
           this.boardEl.appendChild(sq);
         });
       });
+
+      this.renderBoardArrows();
 
       if (this.isGameOver && this.lastEndGameState && wasPopupVisible && this.endgame) {
         this.endgame.endGame(this.lastEndGameState.winnerColor, this.lastEndGameState.how);

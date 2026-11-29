@@ -4,6 +4,8 @@
   let maiaLoadError = null;
   let maiaInitPromise = null;
 
+  localStorage.removeItem("chess_saved_games");
+
   function openReviewPage(record) {
     if (!record?.pgn) return;
     localStorage.setItem(app.REVIEW_HANDOFF_KEY, JSON.stringify(record));
@@ -27,29 +29,6 @@
     if (winnerColor === "draw" || how === "stalemate" || how === "draw") return "0";
     if (winnerColor === app.playerColor) return "+30";
     return "-30";
-  }
-
-  function getFittingOpeningMoves(maxChars = 24) {
-    const history = app.game.history();
-    if (!history.length) return "";
-
-    const pairs = [];
-    for (let i = 0; i < history.length; i += 2) {
-      const moveNum = Math.floor(i / 2) + 1;
-      const whiteMove = history[i];
-      const blackMove = history[i + 1];
-      pairs.push(blackMove ? `${moveNum}. ${whiteMove} ${blackMove}` : `${moveNum}. ${whiteMove}`);
-    }
-
-    let fitted = "";
-    for (const part of pairs) {
-      const next = fitted ? `${fitted} ${part}` : part;
-      if (next.length > maxChars) {
-        return fitted ? `${fitted}...` : `${part.slice(0, maxChars - 3)}...`;
-      }
-      fitted = next;
-    }
-    return fitted;
   }
 
   function getCurrentComputedStats() {
@@ -94,107 +73,38 @@
     setText("#endgame-maia-avg-delta", `WDL Δ ${s.maiaAvgDelta}`);
   }
 
-  function saveFinishedGameRecord(winnerColor, how) {
-    const delta = getDeltaString(winnerColor, how);
-    const s = getCurrentComputedStats();
-
-    const record = {
+  function buildFinishedGameRecord(winnerColor, how) {
+    return {
       id: Date.now(),
       date: new Date().toISOString(),
       playerColor: app.playerColor,
       winnerColor,
       how,
-      delta,
+      delta: getDeltaString(winnerColor, how),
       yourElo: app.yourElo,
       maiaElo: app.maiaElo,
       maiaVersion: app.maiaVersion,
-      stats: s,
+      stats: getCurrentComputedStats(),
       pgn: app.game.pgn(),
       fen: app.game.fen(),
-      moves: app.game.history(),
-      movesLine: getFittingOpeningMoves()
+      moves: app.game.history()
     };
-
-    const existingGames = JSON.parse(localStorage.getItem(app.SAVED_GAMES_KEY) || "[]");
-    existingGames.push(record);
-    localStorage.setItem(app.SAVED_GAMES_KEY, JSON.stringify(existingGames));
-    return record;
-  }
-
-  function appendBottomGameCard(record) {
-    if (!app.cardsRowEl) app.cardsRowEl = document.getElementById("cards-row");
-    if (!app.cardsRowEl) return;
-
-    const s = record.stats || getCurrentComputedStats();
-
-    const card = document.createElement("div");
-    card.className = "elo-card";
-    card.innerHTML = `
-      <div class="card-header">
-        <span class="card-delta">${record.delta}</span>
-        <span class="card-label">ELO PLACEMENT</span>
-      </div>
-      <div class="card-grid">
-        <div class="card-col">
-          <div class="col-title">You</div>
-          <div>${record.yourElo}</div>
-          <div>-%</div>
-          <div>B${s.youB}</div>
-          <div>M${s.youM}</div>
-          <div>X${s.youX}</div>
-        </div>
-        <div class="card-divider"></div>
-        <div class="card-col">
-          <div class="col-title">Maia</div>
-          <div>${record.maiaElo}</div>
-          <div>-%</div>
-          <div>B${s.maiaB}</div>
-          <div>M${s.maiaM}</div>
-          <div>X${s.maiaX}</div>
-        </div>
-      </div>
-      <div class="card-footer">${record.movesLine}</div>
-    `;
-
-    card.addEventListener("click", () => {
-      openReviewPage(record);
-    });
-
-    app.cardsRowEl.appendChild(card);
-  }
-
-  function renderSavedGames() {
-    if (!app.cardsRowEl) app.cardsRowEl = document.getElementById("cards-row");
-    if (!app.cardsRowEl) return;
-
-    const existingGames = JSON.parse(localStorage.getItem(app.SAVED_GAMES_KEY) || "[]");
-    for (const record of existingGames) {
-      appendBottomGameCard(record);
-    }
-  }
-
-  function commitEndGameToBottom() {
-    if (app.gameLogged || !app.lastEndGameState) return null;
-    app.gameLogged = true;
-    const record = saveFinishedGameRecord(app.lastEndGameState.winnerColor, app.lastEndGameState.how);
-    appendBottomGameCard(record);
-    return record;
   }
 
   function startNewGameFromEndgame() {
-    commitEndGameToBottom();
     document.getElementById("endgame-popup")?.classList.add("hidden");
 
     app.game = new Chess();
     app.mode = "chess";
     app.isGameOver = false;
-    app.gameLogged = false;
     app.maiaThinking = false;
     app.maiaTurnInFlight = false;
     app.maiaTurnFailed = false;
     app.selectedSquare = null;
     app.legalTargets = [];
     app.lastMove = null;
+    app.activeRating = null;
+    app.bestMoveArrows = { maia: null, stockfish: null };
     app.lastEndGameState = null;
 
     app.renderBoard();
@@ -206,13 +116,11 @@
   }
 
   function reviewGameFromEndgame() {
-    const record = commitEndGameToBottom();
+    const state = app.lastEndGameState || { winnerColor: "draw", how: "draw" };
+    const record = buildFinishedGameRecord(state.winnerColor, state.how);
     document.getElementById("endgame-popup")?.classList.add("hidden");
     app.isGameOver = false;
-
-    if (record) {
-      openReviewPage(record);
-    }
+    openReviewPage(record);
   }
 
   function ensureEndGamePopup() {
@@ -296,15 +204,14 @@
     const maiaMovesEl = popup.querySelector("#endgame-maia-moves");
     if (youMovesEl) youMovesEl.textContent = String(yourMoves);
     if (maiaMovesEl) maiaMovesEl.textContent = String(maiaMoves);
-    applyStatsToPopup(popup);
-
-    popup.classList.remove("hidden");
 
     const pgn = app.game.pgn();
     if (pgn && app.review?.prepareReview) {
       await app.review.prepareReview(pgn, 0, false);
-      applyStatsToPopup(popup);
     }
+
+    applyStatsToPopup(popup);
+    popup.classList.remove("hidden");
   }
 
   function checkAndHandleGameOver() {
@@ -457,25 +364,20 @@
 
   function resignGame() {
     if (app.isGameOver) return;
-
     const winnerColor = app.playerColor === "w" ? "b" : "w";
-    app.gameLogged = false;
-    endGame(winnerColor, "resign");
     app.renderBoard();
+    endGame(winnerColor, "resign");
   }
 
   function drawGame() {
     if (app.isGameOver) return;
-
-    app.gameLogged = false;
-    endGame("draw", "draw");
     app.renderBoard();
+    endGame("draw", "draw");
   }
 
   app.endgame = {
     endGame,
     checkAndHandleGameOver,
-    commitEndGameToBottom,
     startNewGameFromEndgame,
     reviewGameFromEndgame
   };
@@ -505,9 +407,7 @@
   window.buttonOpenings = function () {
     window.location.href = `${app.rootPrefix}openings/`;
   };
-  window.chessModeButtons = function () {};
 
-  renderSavedGames();
   app.renderBoard();
   app.renderMoveBar();
   initializeMaiaInBackground().catch(() => {});

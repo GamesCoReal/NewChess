@@ -22,6 +22,7 @@
   let sfWorker = null;
   let sfReady = false;
   let sfInitPromise = null;
+  let sfUsingEvaluator = false;
 
   async function ensureMaiaReady() {
     if (maiaReady && window.engine) return true;
@@ -59,66 +60,121 @@
     return maiaInitPromise;
   }
 
+  function loadEvaluatorScriptIfNeeded() {
+    return new Promise((resolve) => {
+      if (
+        window.StockfishEvaluator ||
+        window.stockfishEvaluator ||
+        typeof window.evaluateStockfish === "function" ||
+        typeof window.evaluateFen === "function"
+      ) {
+        resolve(true);
+        return;
+      }
+
+      const root = app.rootPrefix || "../";
+      const script = document.createElement("script");
+      script.src = `${root}engines/stockfish19/stockfish-evaluator.js`;
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.head.appendChild(script);
+    });
+  }
+
   function ensureStockfishReady() {
-    if (sfReady && sfWorker) return Promise.resolve(true);
+    if (sfReady && (sfWorker || sfUsingEvaluator)) return Promise.resolve(true);
     if (sfInitPromise) return sfInitPromise;
 
-    sfInitPromise = new Promise((resolve) => {
+    sfInitPromise = (async () => {
       const root = app.rootPrefix || "../";
-      const candidates = [
-        `${root}engines/stockfish/stockfish.js`,
-        `${root}engines/stockfish/stockfish-nnue-16.js`,
-        `${root}engines/stockfish.js`
+      await loadEvaluatorScriptIfNeeded();
+
+      const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
+      if (evalObj) {
+        try {
+          if (typeof evalObj.init === "function") await evalObj.init();
+          else if (typeof evalObj.load === "function") await evalObj.load();
+          sfUsingEvaluator = true;
+          sfReady = true;
+          sfInitPromise = null;
+          return true;
+        } catch {
+          // Fall through to direct Worker initialization
+        }
+      }
+
+      const workerCandidates = [
+        `${root}engines/stockfish19/stockfish19-lite-single.js`,
+        `${root}engines/stockfish19/stockfish19.js`
       ];
 
-      let idx = 0;
-      const tryNext = () => {
-        if (idx >= candidates.length) {
-          sfInitPromise = null;
-          resolve(false);
-          return;
-        }
-        const workerPath = candidates[idx++];
-        try {
-          const w = new Worker(workerPath);
-          const timeout = setTimeout(() => {
-            w.terminate();
-            tryNext();
-          }, 4000);
+      return new Promise((resolve) => {
+        let idx = 0;
+        const tryNext = () => {
+          if (idx >= workerCandidates.length) {
+            sfInitPromise = null;
+            resolve(false);
+            return;
+          }
+          const workerPath = workerCandidates[idx++];
+          try {
+            const w = new Worker(workerPath);
+            const timeout = setTimeout(() => {
+              w.terminate();
+              tryNext();
+            }, 5000);
 
-          w.onmessage = (e) => {
-            const line = typeof e.data === "string" ? e.data : "";
-            if (line.includes("uciok")) {
+            w.onmessage = (e) => {
+              const line = typeof e.data === "string" ? e.data : "";
+              if (line.includes("uciok")) {
+                clearTimeout(timeout);
+                sfWorker = w;
+                sfUsingEvaluator = false;
+                sfReady = true;
+                sfInitPromise = null;
+                w.postMessage("isready");
+                resolve(true);
+              }
+            };
+
+            w.onerror = () => {
               clearTimeout(timeout);
-              sfWorker = w;
-              sfReady = true;
-              sfInitPromise = null;
-              resolve(true);
-            }
-          };
+              w.terminate();
+              tryNext();
+            };
 
-          w.onerror = () => {
-            clearTimeout(timeout);
-            w.terminate();
+            w.postMessage("uci");
+          } catch {
             tryNext();
-          };
+          }
+        };
 
-          w.postMessage("uci");
-        } catch {
-          tryNext();
-        }
-      };
-
-      tryNext();
-    });
+        tryNext();
+      });
+    })();
 
     return sfInitPromise;
+  }
+
+  function formatSfScore(turn, cp, mate) {
+    if (mate !== null && mate !== undefined) {
+      const whiteMate = turn === "w" ? mate : -mate;
+      const whiteWinPct = whiteMate > 0 ? 100 : 0;
+      const label = whiteMate > 0 ? `M${whiteMate}` : `-M${Math.abs(whiteMate)}`;
+      return { whiteWinPct, label };
+    }
+    const safeCp = typeof cp === "number" ? cp : 0;
+    const whiteCp = turn === "w" ? safeCp : -safeCp;
+    const whiteWinPct = 100 / (1 + Math.exp(-0.00368208 * whiteCp));
+    const pawns = (whiteCp / 100).toFixed(1);
+    const label = whiteCp > 0 ? `+${pawns}` : `${pawns}`;
+    return { whiteWinPct, label };
   }
 
   function evaluateStockfishFen(fen, depth = 12) {
     return new Promise(async (resolve) => {
       const ok = await ensureStockfishReady();
-      if (!ok || !sfWorker) {
+      if (!ok) {
         resolve(null);
         return;
       }
@@ -127,14 +183,50 @@
       if (pos.game_over()) {
         if (pos.in_checkmate()) {
           const whiteWins = pos.turn() === "b";
-          resolve({ whiteWinPct: whiteWins ? 100 : 0, label: whiteWins ? "M0" : "-M0" });
+          resolve({ whiteWinPct: whiteWins ? 100 : 0, label: whiteWins ? "M0" : "-M0", bestMove: null });
         } else {
-          resolve({ whiteWinPct: 50, label: "0.0" });
+          resolve({ whiteWinPct: 50, label: "0.0", bestMove: null });
         }
         return;
       }
 
       const turn = pos.turn();
+      const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
+
+      if (sfUsingEvaluator && evalObj) {
+        try {
+          const raw =
+            typeof evalObj.evaluate === "function"
+              ? await evalObj.evaluate(fen, depth)
+              : typeof evalObj.analyze === "function"
+              ? await evalObj.analyze(fen, depth)
+              : null;
+
+          if (raw) {
+            const bestMove = raw.bestMove || raw.bestmove || raw.move || null;
+            const mate = typeof raw.mate === "number" ? raw.mate : null;
+            const cp =
+              typeof raw.cp === "number"
+                ? raw.cp
+                : typeof raw.score === "number"
+                ? raw.score
+                : typeof raw.eval === "number"
+                ? Math.round(raw.eval * 100)
+                : 0;
+            const formatted = formatSfScore(turn, cp, mate);
+            resolve({ ...formatted, bestMove });
+            return;
+          }
+        } catch {
+          // Fall back to direct UCI worker if evaluator method errors
+        }
+      }
+
+      if (!sfWorker) {
+        resolve(null);
+        return;
+      }
+
       let latestCp = 0;
       let latestMate = null;
 
@@ -153,18 +245,10 @@
 
         if (line.startsWith("bestmove")) {
           sfWorker.removeEventListener("message", onMsg);
-          if (latestMate !== null) {
-            const whiteMate = turn === "w" ? latestMate : -latestMate;
-            const whiteWinPct = whiteMate > 0 ? 100 : 0;
-            const label = whiteMate > 0 ? `M${whiteMate}` : `-M${Math.abs(whiteMate)}`;
-            resolve({ whiteWinPct, label });
-          } else {
-            const whiteCp = turn === "w" ? latestCp : -latestCp;
-            const whiteWinPct = 100 / (1 + Math.exp(-0.00368208 * whiteCp));
-            const pawns = (whiteCp / 100).toFixed(1);
-            const label = whiteCp > 0 ? `+${pawns}` : `${pawns}`;
-            resolve({ whiteWinPct, label });
-          }
+          const bestMatch = line.match(/^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
+          const bestMove = bestMatch ? bestMatch[1] : null;
+          const formatted = formatSfScore(turn, latestCp, latestMate);
+          resolve({ ...formatted, bestMove });
         }
       };
 
@@ -211,9 +295,10 @@
     }
   }
 
-  async function refreshEvalBarsForFen(fen) {
+  async function refreshBoardAnalysisForFen(fen) {
     const pos = new Chess(fen);
     let maiaWhiteWinProb = 0.5;
+    let maiaBestUci = null;
 
     const ready = await ensureMaiaReady();
     if (ready && window.engine) {
@@ -223,11 +308,18 @@
         const res = await window.engine.evaluate(pos, app.yourElo, app.maiaElo);
         const turnWin = typeof res?.value === "number" ? res.value : 0.5;
         maiaWhiteWinProb = pos.turn() === "w" ? turnWin : 1 - turnWin;
+        maiaBestUci = res?.policy ? Object.keys(res.policy)[0] : null;
       }
     }
 
     const sfInfo = await evaluateStockfishFen(fen, 12);
     updateEvalBarsDisplay(maiaWhiteWinProb, sfInfo);
+
+    app.bestMoveArrows = {
+      maia: maiaBestUci || null,
+      stockfish: sfInfo?.bestMove || null
+    };
+    app.renderBoard();
   }
 
   function updateReviewFraction() {
@@ -323,9 +415,7 @@
 
     if (showVisuals) {
       renderRatingBadge(moveObj.to, badgeKey);
-      const maiaWhiteWin = moverColor === "w" ? postWin : 1 - postWin;
-      const sfInfo = await evaluateStockfishFen(postFen, 12);
-      updateEvalBarsDisplay(maiaWhiteWin, sfInfo);
+      await refreshBoardAnalysisForFen(postFen);
     }
 
     return { ratingLabel, badgeKey, delta, preWin, postWin, isBook };
@@ -402,6 +492,7 @@
           app.selectedSquare = null;
           app.legalTargets = [];
           app.lastMove = null;
+          app.bestMoveArrows = { maia: null, stockfish: null };
           renderRatingBadge(null, null);
 
           updateReviewFraction();
@@ -488,7 +579,7 @@
           updateReviewFraction();
           app.renderBoard();
           app.renderMoveBar();
-          await refreshEvalBarsForFen(sweepGame.fen());
+          await refreshBoardAnalysisForFen(sweepGame.fen());
         } else {
           app.mode = prevMode;
         }
@@ -518,7 +609,7 @@
       updateReviewFraction();
       app.renderBoard();
       app.renderMoveBar();
-      await refreshEvalBarsForFen(this.game.fen());
+      await refreshBoardAnalysisForFen(this.game.fen());
     },
 
     async stepForward() {
@@ -577,7 +668,7 @@
       app.isFlipped = !app.isFlipped;
       app.renderBoard();
       const activeFen = app.review.game ? app.review.game.fen() : app.game.fen();
-      await refreshEvalBarsForFen(activeFen);
+      await refreshBoardAnalysisForFen(activeFen);
     });
 
     app.renderBoard();
