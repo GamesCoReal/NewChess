@@ -162,6 +162,16 @@
     app.cardsRowEl.appendChild(card);
   }
 
+  function renderSavedGames() {
+    if (!app.cardsRowEl) app.cardsRowEl = document.getElementById("cards-row");
+    if (!app.cardsRowEl) return;
+
+    const existingGames = JSON.parse(localStorage.getItem(app.SAVED_GAMES_KEY) || "[]");
+    for (const record of existingGames) {
+      appendBottomGameCard(record);
+    }
+  }
+
   function commitEndGameToBottom() {
     if (app.gameLogged || !app.lastEndGameState) return null;
     app.gameLogged = true;
@@ -456,6 +466,14 @@
     app.renderBoard();
   }
 
+  function drawGame() {
+    if (app.isGameOver) return;
+
+    app.gameLogged = false;
+    endGame("draw", "draw");
+    app.renderBoard();
+  }
+
   app.endgame = {
     endGame,
     checkAndHandleGameOver,
@@ -469,11 +487,12 @@
     initializeMaiaInBackground,
     runMaiaTurn,
     handleSquareClick,
-    resignGame
+    resignGame,
+    drawGame
   };
 
   window.buttonResign = resignGame;
-  window.buttonDraw = function () {};
+  window.buttonDraw = drawGame;
   window.buttonFlip = function () {
     app.isFlipped = !app.isFlipped;
     app.renderBoard();
@@ -494,6 +513,7 @@
   };
   window.chessModeButtons = function () {};
 
+  renderSavedGames();
   app.renderBoard();
   app.renderMoveBar();
   initializeMaiaInBackground().catch(() => {});
