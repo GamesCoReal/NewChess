@@ -15,6 +15,45 @@
     bookMaxPly: 8
   };
 
+  let maiaInitPromise = null;
+  let maiaReady = false;
+
+  async function ensureMaiaReady() {
+    if (maiaReady && window.engine) return true;
+    if (maiaInitPromise) return maiaInitPromise;
+
+    maiaInitPromise = (async () => {
+      try {
+        const tensorRef =
+          window.MaiaTensor || (typeof MaiaTensor !== "undefined" ? MaiaTensor : null);
+        const engineRef = window.engine || null;
+
+        if (!tensorRef || typeof tensorRef.initMoveTables !== "function") {
+          return false;
+        }
+        if (!engineRef || typeof engineRef.evaluate !== "function") {
+          return false;
+        }
+
+        const root = app.rootPrefix || "../";
+        await Promise.all([
+          tensorRef.initMoveTables(`${root}engines/maia3/data/`),
+          typeof engineRef.load === "function" ? engineRef.load() : Promise.resolve()
+        ]);
+
+        maiaReady = true;
+        return true;
+      } catch (err) {
+        console.warn("Maia initialization skipped/failed in review:", err);
+        return false;
+      } finally {
+        maiaInitPromise = null;
+      }
+    })();
+
+    return maiaInitPromise;
+  }
+
   function updateReviewFraction() {
     const fracEl = document.getElementById("review-fraction");
     if (!fracEl) return;
@@ -60,13 +99,14 @@
   }
 
   async function evaluateMoveWithWdlDelta(preFen, postFen, moveObj, moveNumber, logToConsole = true) {
+    const ready = await ensureMaiaReady();
     const maiaEngine = window.engine;
     const moverColor = moveObj.color;
     const isPlayerMove = moverColor === app.playerColor;
     const eloSelf = isPlayerMove ? app.yourElo : app.maiaElo;
     const eloOppo = isPlayerMove ? app.maiaElo : app.yourElo;
 
-    if (!maiaEngine || typeof maiaEngine.evaluate !== "function") {
+    if (!ready || !maiaEngine || typeof maiaEngine.evaluate !== "function") {
       if (logToConsole) {
         console.log(`[Review #${moveNumber}] ${moveObj.san}: Maia 3 engine unavailable`);
       }
@@ -156,6 +196,8 @@
       const prevMode = app.mode;
 
       try {
+        await ensureMaiaReady();
+
         const parser = new Chess();
         const loaded = typeof parser.load_pgn === "function"
           ? parser.load_pgn(pgn)
@@ -338,6 +380,7 @@
 
     app.renderBoard();
     app.renderMoveBar();
+    ensureMaiaReady().catch(() => {});
 
     try {
       const handoffRaw = localStorage.getItem(app.REVIEW_HANDOFF_KEY);
