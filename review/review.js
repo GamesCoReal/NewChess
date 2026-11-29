@@ -39,6 +39,7 @@
 
   let maiaInitPromise = null;
   let maiaReady = false;
+  let maiaDataDir = null;
 
   let sfWorker = null;
   let sfReady = false;
@@ -61,8 +62,43 @@
   }
 
   // =========================================================================
-  // MAIA INTEGRATION
+  // MAIA INTEGRATION (engines/maia3/data/)
   // =========================================================================
+  function getMaiaDataCandidates() {
+    const root = getRootPrefix();
+    const candidates = [
+      `${root}engines/maia3/data/`,
+      `./engines/maia3/data/`,
+      `../engines/maia3/data/`,
+      `/NewChess/engines/maia3/data/`,
+      `${root}data/`
+    ];
+    return Array.from(new Set(candidates));
+  }
+
+  async function tryLoadMaiaFromDir(tensorRef, engineRef, dir) {
+    const normalizedDir = dir.endsWith("/") ? dir : `${dir}/`;
+    const testUrl = `${normalizedDir}all_moves_maia3.json`;
+    const probe = await fetch(testUrl, { cache: "no-store" });
+    if (!probe.ok) {
+      throw new Error(`Missing Maia move table at ${testUrl} (${probe.status})`);
+    }
+    const contentType = (probe.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("text/html")) {
+      throw new Error(`Received HTML instead of JSON from ${testUrl}`);
+    }
+
+    await tensorRef.initMoveTables(normalizedDir);
+    if (typeof engineRef.load === "function") {
+      try {
+        await engineRef.load(normalizedDir);
+      } catch {
+        await engineRef.load();
+      }
+    }
+    return normalizedDir;
+  }
+
   async function ensureMaiaReady() {
     if (maiaReady && window.engine) return true;
     if (maiaInitPromise) return maiaInitPromise;
@@ -80,14 +116,20 @@
           return false;
         }
 
-        const root = getRootPrefix();
-        await Promise.all([
-          tensorRef.initMoveTables(`${root}data/`),
-          typeof engineRef.load === "function" ? engineRef.load() : Promise.resolve()
-        ]);
+        const candidates = getMaiaDataCandidates();
+        let lastErr = null;
 
-        maiaReady = true;
-        return true;
+        for (const dir of candidates) {
+          try {
+            maiaDataDir = await tryLoadMaiaFromDir(tensorRef, engineRef, dir);
+            maiaReady = true;
+            return true;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+
+        throw lastErr || new Error("No valid Maia data directory found.");
       } catch (err) {
         console.warn("Maia initialization skipped/failed in review:", err);
         return false;
