@@ -1,20 +1,41 @@
 (function (app) {
+  if (!app) return;
+
   // =========================================================================
-  // WDL DELTA THRESHOLDS (adjust freely to tune move classification)
-  // delta = postWinProb - preWinProb (from the moving side's perspective)
+  // REVIEW THRESHOLDS (percentage points of win-chance delta: after - before)
   // =========================================================================
-  const WDL_THRESHOLDS = {
-    blunder: -0.18,
-    mistake: -0.12,
-    miss: -0.09,
-    inaccuracy: -0.03,
-    great: 0.03,
-    excellent: 0.07,
-    best: 0.12,
-    brilliant: 0.15,
-    bestMinTopDelta: 0.04,
-    bookMaxPly: 8
+  const REVIEW_THRESHOLDS = {
+    blunderPct: -20,
+    mistakePct: -10,
+    missPct: -4,
+    inaccuracyPct: -3,
+    greatPct: 3,
+    excellentPct: 8,
+    brilliantPct: 12,
+    lowProbMax: 0.05,
+    bookMaxPly: 8,
+    sfDepth: 12
   };
+
+  const NEUTRAL_MOTIF_IDS = new Set([
+    "stalemate",
+    "insufficient_material"
+  ]);
+
+  const NEGATIVE_MOTIF_IDS = new Set([
+    "hangs",
+    "loses_castling",
+    "bishop_pair_lost",
+    "bad_bishop",
+    "knight_on_rim",
+    "iqp_self",
+    "hanging_pawns_self",
+    "color_complex_self",
+    "doubled_pawns_self",
+    "backward_pawn_self",
+    "isolated_pawn",
+    "trades_when_behind"
+  ]);
 
   let maiaInitPromise = null;
   let maiaReady = false;
@@ -23,7 +44,25 @@
   let sfReady = false;
   let sfInitPromise = null;
   let sfUsingEvaluator = false;
+  let sfQueue = Promise.resolve();
 
+  let motifModulePromise = null;
+  let motifAnalysisToken = 0;
+
+  function getRootPrefix() {
+    if (typeof app.rootPrefix === "string" && app.rootPrefix.length > 0) {
+      return app.rootPrefix;
+    }
+    const path = window.location.pathname || "/";
+    if (path.includes("/review/") || path.includes("/play/") || path.includes("/puzzle/") || path.includes("/openings/")) {
+      return "../";
+    }
+    return "./";
+  }
+
+  // =========================================================================
+  // MAIA INTEGRATION
+  // =========================================================================
   async function ensureMaiaReady() {
     if (maiaReady && window.engine) return true;
     if (maiaInitPromise) return maiaInitPromise;
@@ -41,9 +80,9 @@
           return false;
         }
 
-        const root = app.rootPrefix || "../";
+        const root = getRootPrefix();
         await Promise.all([
-          tensorRef.initMoveTables(`${root}engines/maia3/data/`),
+          tensorRef.initMoveTables(`${root}data/`),
           typeof engineRef.load === "function" ? engineRef.load() : Promise.resolve()
         ]);
 
@@ -60,6 +99,49 @@
     return maiaInitPromise;
   }
 
+  async function evaluateMaiaFen(fen) {
+    const pos = new Chess(fen);
+    if (pos.game_over()) {
+      const mate = pos.in_checkmate();
+      const whiteWinProb = mate ? (pos.turn() === "b" ? 1 : 0) : 0.5;
+      const moverWinProb = pos.turn() === "w" ? whiteWinProb : 1 - whiteWinProb;
+      return {
+        whiteWinProb,
+        moverWinProb,
+        bestUci: null,
+        policy: {}
+      };
+    }
+
+    const ready = await ensureMaiaReady();
+    if (!ready || !window.engine) {
+      return {
+        whiteWinProb: 0.5,
+        moverWinProb: 0.5,
+        bestUci: null,
+        policy: {}
+      };
+    }
+
+    const eloSelf = app.yourElo || 1000;
+    const eloOppo = app.maiaElo || 1000;
+    const res = await window.engine.evaluate(pos, eloSelf, eloOppo);
+    const turnWinProb = typeof res?.value === "number" ? res.value : 0.5;
+    const whiteWinProb = pos.turn() === "w" ? turnWinProb : 1 - turnWinProb;
+    const policy = res?.policy && typeof res.policy === "object" ? res.policy : {};
+    const bestUci = Object.keys(policy)[0] || null;
+
+    return {
+      whiteWinProb,
+      moverWinProb: turnWinProb,
+      bestUci,
+      policy
+    };
+  }
+
+  // =========================================================================
+  // STOCKFISH 19 INTEGRATION (engines/stockfish19/)
+  // =========================================================================
   function loadEvaluatorScriptIfNeeded() {
     return new Promise((resolve) => {
       if (
@@ -72,7 +154,7 @@
         return;
       }
 
-      const root = app.rootPrefix || "../";
+      const root = getRootPrefix();
       const script = document.createElement("script");
       script.src = `${root}engines/stockfish19/stockfish-evaluator.js`;
       script.onload = () => resolve(true);
@@ -86,7 +168,7 @@
     if (sfInitPromise) return sfInitPromise;
 
     sfInitPromise = (async () => {
-      const root = app.rootPrefix || "../";
+      const root = getRootPrefix();
       await loadEvaluatorScriptIfNeeded();
 
       const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
@@ -122,7 +204,7 @@
             const timeout = setTimeout(() => {
               w.terminate();
               tryNext();
-            }, 5000);
+            }, 6000);
 
             w.onmessage = (e) => {
               const line = typeof e.data === "string" ? e.data : "";
@@ -171,93 +253,176 @@
     return { whiteWinPct, label };
   }
 
-  function evaluateStockfishFen(fen, depth = 12) {
-    return new Promise(async (resolve) => {
-      const ok = await ensureStockfishReady();
-      if (!ok) {
-        resolve(null);
-        return;
-      }
-
-      const pos = new Chess(fen);
-      if (pos.game_over()) {
-        if (pos.in_checkmate()) {
-          const whiteWins = pos.turn() === "b";
-          resolve({ whiteWinPct: whiteWins ? 100 : 0, label: whiteWins ? "M0" : "-M0", bestMove: null });
-        } else {
-          resolve({ whiteWinPct: 50, label: "0.0", bestMove: null });
-        }
-        return;
-      }
-
-      const turn = pos.turn();
-      const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
-
-      if (sfUsingEvaluator && evalObj) {
-        try {
-          const raw =
-            typeof evalObj.evaluate === "function"
-              ? await evalObj.evaluate(fen, depth)
-              : typeof evalObj.analyze === "function"
-              ? await evalObj.analyze(fen, depth)
-              : null;
-
-          if (raw) {
-            const bestMove = raw.bestMove || raw.bestmove || raw.move || null;
-            const mate = typeof raw.mate === "number" ? raw.mate : null;
-            const cp =
-              typeof raw.cp === "number"
-                ? raw.cp
-                : typeof raw.score === "number"
-                ? raw.score
-                : typeof raw.eval === "number"
-                ? Math.round(raw.eval * 100)
-                : 0;
-            const formatted = formatSfScore(turn, cp, mate);
-            resolve({ ...formatted, bestMove });
+  function evaluateStockfishFen(fen, depth = REVIEW_THRESHOLDS.sfDepth) {
+    const task = sfQueue.then(
+      () =>
+        new Promise(async (resolve) => {
+          const ok = await ensureStockfishReady();
+          if (!ok) {
+            resolve(null);
             return;
           }
-        } catch {
-          // Fall back to direct UCI worker if evaluator method errors
-        }
-      }
 
-      if (!sfWorker) {
-        resolve(null);
-        return;
-      }
+          const pos = new Chess(fen);
+          if (pos.game_over()) {
+            if (pos.in_checkmate()) {
+              const whiteWins = pos.turn() === "b";
+              resolve({
+                whiteWinPct: whiteWins ? 100 : 0,
+                label: whiteWins ? "M0" : "-M0",
+                bestMove: null
+              });
+            } else {
+              resolve({ whiteWinPct: 50, label: "0.0", bestMove: null });
+            }
+            return;
+          }
 
-      let latestCp = 0;
-      let latestMate = null;
+          const turn = pos.turn();
+          const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
 
-      const onMsg = (e) => {
-        const line = typeof e.data === "string" ? e.data : "";
-        const mateMatch = line.match(/score mate (-?\d+)/);
-        const cpMatch = line.match(/score cp (-?\d+)/);
+          if (sfUsingEvaluator && evalObj) {
+            try {
+              const raw =
+                typeof evalObj.evaluate === "function"
+                  ? await evalObj.evaluate(fen, depth)
+                  : typeof evalObj.analyze === "function"
+                  ? await evalObj.analyze(fen, depth)
+                  : null;
 
-        if (mateMatch) {
-          latestMate = parseInt(mateMatch[1], 10);
-          latestCp = null;
-        } else if (cpMatch) {
-          latestCp = parseInt(cpMatch[1], 10);
-          latestMate = null;
-        }
+              if (raw) {
+                const bestMove = raw.bestMove || raw.bestmove || raw.move || null;
+                const mate = typeof raw.mate === "number" ? raw.mate : null;
+                const cp =
+                  typeof raw.cp === "number"
+                    ? raw.cp
+                    : typeof raw.score === "number"
+                    ? raw.score
+                    : typeof raw.eval === "number"
+                    ? Math.round(raw.eval * 100)
+                    : 0;
+                const formatted = formatSfScore(turn, cp, mate);
+                resolve({ ...formatted, bestMove });
+                return;
+              }
+            } catch {
+              // Fall through to worker if evaluator call errors
+            }
+          }
 
-        if (line.startsWith("bestmove")) {
-          sfWorker.removeEventListener("message", onMsg);
-          const bestMatch = line.match(/^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
-          const bestMove = bestMatch ? bestMatch[1] : null;
-          const formatted = formatSfScore(turn, latestCp, latestMate);
-          resolve({ ...formatted, bestMove });
-        }
-      };
+          if (!sfWorker) {
+            resolve(null);
+            return;
+          }
 
-      sfWorker.addEventListener("message", onMsg);
-      sfWorker.postMessage(`position fen ${fen}`);
-      sfWorker.postMessage(`go depth ${depth}`);
-    });
+          let latestCp = 0;
+          let latestMate = null;
+
+          const onMsg = (e) => {
+            const line = typeof e.data === "string" ? e.data : "";
+            const mateMatch = line.match(/score mate (-?\d+)/);
+            const cpMatch = line.match(/score cp (-?\d+)/);
+
+            if (mateMatch) {
+              latestMate = parseInt(mateMatch[1], 10);
+              latestCp = null;
+            } else if (cpMatch) {
+              latestCp = parseInt(cpMatch[1], 10);
+              latestMate = null;
+            }
+
+            if (line.startsWith("bestmove")) {
+              sfWorker.removeEventListener("message", onMsg);
+              const bestMatch = line.match(/^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
+              const bestMove = bestMatch ? bestMatch[1] : null;
+              const formatted = formatSfScore(turn, latestCp, latestMate);
+              resolve({ ...formatted, bestMove });
+            }
+          };
+
+          sfWorker.addEventListener("message", onMsg);
+          sfWorker.postMessage(`position fen ${fen}`);
+          sfWorker.postMessage(`go depth ${depth}`);
+        })
+    );
+
+    sfQueue = task.catch(() => {});
+    return task;
   }
 
+  // =========================================================================
+  // MOTIF DETECTOR INTEGRATION (engines/motifs/motif-detector.mjs)
+  // =========================================================================
+  function loadMotifModule() {
+    if (!motifModulePromise) {
+      const root = getRootPrefix();
+      motifModulePromise = import(`${root}engines/motifs/motif-detector.mjs?v=1`).catch((err) => {
+        motifModulePromise = null;
+        throw err;
+      });
+    }
+    return motifModulePromise;
+  }
+
+  async function detectMoveMotifs(fen, uci) {
+    if (!fen || !uci) return [];
+    try {
+      const mod = await loadMotifModule();
+      if (typeof mod.analyzeMove === "function") {
+        const res = await mod.analyzeMove(fen, uci);
+        if (res && !res.error && Array.isArray(res.motifs)) {
+          return res.motifs;
+        }
+      }
+      return [];
+    } catch (err) {
+      console.warn("Motif detection skipped/failed:", err);
+      return [];
+    }
+  }
+
+  function renderMotifPanel(motifs, statusText = "") {
+    const panel = document.getElementById("review-insights-panel");
+    if (!panel) return;
+
+    const prosLine = document.createElement("div");
+    prosLine.className = "review-insight-pro";
+    const consLine = document.createElement("div");
+    consLine.className = "review-insight-con";
+
+    if (statusText) {
+      prosLine.textContent = `Pros: ${statusText}`;
+      consLine.textContent = `Cons: ${statusText}`;
+    } else if (Array.isArray(motifs) && motifs.length > 0) {
+      const pros = [];
+      const cons = [];
+      for (const motif of motifs) {
+        if (!motif || NEUTRAL_MOTIF_IDS.has(motif.id)) continue;
+        const label =
+          motif.id === "hangs"
+            ? (motif.phrase || motif.label || "Hangs").replace(/^Hangs:\s*/i, "")
+            : (motif.label || motif.id || "").replace(/:.*/, "").trim();
+        if (!label) continue;
+        if (NEGATIVE_MOTIF_IDS.has(motif.id)) {
+          cons.push(label);
+        } else {
+          pros.push(label);
+        }
+      }
+      prosLine.textContent = `Pros: ${pros.join(", ") || "None identified"}`;
+      consLine.textContent = `Cons: ${cons.join(", ") || "None identified"}`;
+    } else {
+      prosLine.textContent = "Pros: None identified";
+      consLine.textContent = "Cons: None identified";
+    }
+
+    panel.replaceChildren(prosLine, consLine);
+    panel.classList.remove("hidden");
+  }
+
+  // =========================================================================
+  // EVAL BAR, ARROWS (RED = STOCKFISH, BLUE = MAIA) & RATING BADGE
+  // =========================================================================
   function updateEvalBarsDisplay(maiaWhiteWinProb, sfInfo) {
     const playerIsBottom = app.isFlipped ? app.playerColor === "b" : app.playerColor === "w";
     const bottomSideIsWhite = playerIsBottom;
@@ -278,6 +443,17 @@
       sfFill.style.height = `${Math.max(0, Math.min(100, fillPct)).toFixed(1)}%`;
       sfScore.textContent = sfInfo.label;
     }
+
+    const replayBar = document.getElementById("replay-eval-bar");
+    const replayScore = document.getElementById("replay-eval-score");
+    if (replayBar && sfInfo) {
+      const whitePct = Math.round(Math.max(0, Math.min(100, sfInfo.whiteWinPct)));
+      const whiteEl = replayBar.querySelector(".eval-bar-white");
+      const blackEl = replayBar.querySelector(".eval-bar-black");
+      if (whiteEl) whiteEl.style.flexBasis = `${whitePct}%`;
+      if (blackEl) blackEl.style.flexBasis = `${100 - whitePct}%`;
+      if (replayScore) replayScore.textContent = sfInfo.label;
+    }
   }
 
   function renderRatingBadge(square, ratingKey) {
@@ -295,31 +471,138 @@
     }
   }
 
-  async function refreshBoardAnalysisForFen(fen) {
-    const pos = new Chess(fen);
-    let maiaWhiteWinProb = 0.5;
-    let maiaBestUci = null;
-
-    const ready = await ensureMaiaReady();
-    if (ready && window.engine) {
-      if (pos.game_over()) {
-        maiaWhiteWinProb = pos.in_checkmate() ? (pos.turn() === "b" ? 1 : 0) : 0.5;
-      } else {
-        const res = await window.engine.evaluate(pos, app.yourElo, app.maiaElo);
-        const turnWin = typeof res?.value === "number" ? res.value : 0.5;
-        maiaWhiteWinProb = pos.turn() === "w" ? turnWin : 1 - turnWin;
-        maiaBestUci = res?.policy ? Object.keys(res.policy)[0] : null;
+  function injectArrowStylesIfNeeded() {
+    if (document.getElementById("newchess-review-arrow-style")) return;
+    const style = document.createElement("style");
+    style.id = "newchess-review-arrow-style";
+    style.textContent = `
+      .best-move-arrow.sf-arrow {
+        stroke: #e53935;
+        fill: #e53935;
+        opacity: 0.9;
       }
-    }
+      .best-move-arrow.maia-arrow {
+        stroke: #1e88e5;
+        fill: #1e88e5;
+        opacity: 0.88;
+      }
+    `;
+    document.head.appendChild(style);
+  }
 
-    const sfInfo = await evaluateStockfishFen(fen, 12);
-    updateEvalBarsDisplay(maiaWhiteWinProb, sfInfo);
-
+  function applyBestMoveArrows(maiaUci, sfUci) {
+    injectArrowStylesIfNeeded();
     app.bestMoveArrows = {
-      maia: maiaBestUci || null,
-      stockfish: sfInfo?.bestMove || null
+      maia: maiaUci || null,
+      stockfish: sfUci || null
     };
     app.renderBoard();
+
+    const boardEl = document.getElementById("board");
+    if (!boardEl) return;
+
+    const existingOverlay = boardEl.querySelector(".newchess-dual-arrows-svg");
+    if (existingOverlay) existingOverlay.remove();
+
+    const arrowsToDraw = [];
+    if (sfUci && sfUci.length >= 4) {
+      arrowsToDraw.push({
+        from: sfUci.slice(0, 2),
+        to: sfUci.slice(2, 4),
+        color: "#e53935",
+        id: "sf-arrow-head"
+      });
+    }
+    if (maiaUci && maiaUci.length >= 4) {
+      const sameMove = sfUci && maiaUci.slice(0, 4) === sfUci.slice(0, 4);
+      arrowsToDraw.push({
+        from: maiaUci.slice(0, 2),
+        to: maiaUci.slice(2, 4),
+        color: "#1e88e5",
+        id: "maia-arrow-head",
+        offset: sameMove ? 1.4 : 0
+      });
+    }
+
+    if (!arrowsToDraw.length) return;
+
+    const toCenter = (sq) => {
+      const file = sq.charCodeAt(0) - 97;
+      const rank = parseInt(sq[1], 10);
+      const col = app.isFlipped ? 7 - file : file;
+      const row = app.isFlipped ? rank - 1 : 8 - rank;
+      return {
+        x: (col + 0.5) * 12.5,
+        y: (row + 0.5) * 12.5
+      };
+    };
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "newchess-dual-arrows-svg");
+    svg.setAttribute("viewBox", "0 0 100 100");
+    svg.style.position = "absolute";
+    svg.style.inset = "0";
+    svg.style.width = "100%";
+    svg.style.height = "100%";
+    svg.style.pointerEvents = "none";
+    svg.style.zIndex = "6";
+
+    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+    for (const arrow of arrowsToDraw) {
+      const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+      marker.setAttribute("id", arrow.id);
+      marker.setAttribute("markerWidth", "5");
+      marker.setAttribute("markerHeight", "5");
+      marker.setAttribute("refX", "3.6");
+      marker.setAttribute("refY", "2.5");
+      marker.setAttribute("orient", "auto");
+      const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      poly.setAttribute("points", "0 0, 5 2.5, 0 5");
+      poly.setAttribute("fill", arrow.color);
+      marker.appendChild(poly);
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    for (const arrow of arrowsToDraw) {
+      const p1 = toCenter(arrow.from);
+      const p2 = toCenter(arrow.to);
+      const dx = arrow.offset || 0;
+      const dy = arrow.offset || 0;
+
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      line.setAttribute("x1", String(p1.x + dx));
+      line.setAttribute("y1", String(p1.y + dy));
+      line.setAttribute("x2", String(p2.x + dx));
+      line.setAttribute("y2", String(p2.y + dy));
+      line.setAttribute("stroke", arrow.color);
+      line.setAttribute("stroke-width", "1.6");
+      line.setAttribute("stroke-linecap", "round");
+      line.setAttribute("opacity", "0.9");
+      line.setAttribute("marker-end", `url(#${arrow.id})`);
+      svg.appendChild(line);
+    }
+
+    boardEl.appendChild(svg);
+  }
+
+  async function refreshBoardAnalysisForFen(fen, moveForMotifs = null) {
+    const token = ++motifAnalysisToken;
+    const maiaRes = await evaluateMaiaFen(fen);
+    const sfInfo = await evaluateStockfishFen(fen, REVIEW_THRESHOLDS.sfDepth);
+
+    updateEvalBarsDisplay(maiaRes.whiteWinProb, sfInfo);
+    applyBestMoveArrows(maiaRes.bestUci, sfInfo?.bestMove || null);
+
+    if (moveForMotifs && moveForMotifs.preFen && moveForMotifs.uci) {
+      renderMotifPanel(null, "Analyzing...");
+      const motifs = await detectMoveMotifs(moveForMotifs.preFen, moveForMotifs.uci);
+      if (token === motifAnalysisToken) {
+        renderMotifPanel(motifs, "");
+      }
+    } else if (token === motifAnalysisToken) {
+      renderMotifPanel([], "");
+    }
   }
 
   function updateReviewFraction() {
@@ -334,91 +617,95 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function getSideWinProb(maiaEngine, fen, sideColor, eloSelf, eloOppo) {
-    const pos = new Chess(fen);
-    if (pos.game_over()) {
-      if (pos.in_checkmate()) {
-        const loser = pos.turn();
-        return loser === sideColor ? 0 : 1;
-      }
-      return 0.5;
-    }
+  // =========================================================================
+  // SIMPLIFIED REVIEW MOVE CLASSIFICATION
+  // =========================================================================
+  function classifyReviewMove({
+    deltaPct,
+    moveUci,
+    sfBestMove,
+    maiaBestMove,
+    moveProbability,
+    moveNumber,
+    wasMate
+  }) {
+    const isBook =
+      typeof moveNumber === "number" &&
+      moveNumber <= REVIEW_THRESHOLDS.bookMaxPly &&
+      deltaPct > REVIEW_THRESHOLDS.mistakePct;
 
-    const res = await maiaEngine.evaluate(pos, eloSelf, eloOppo);
-    const turnInFen = pos.turn();
-    const turnWinProb = typeof res?.value === "number" ? res.value : 0.5;
-    return turnInFen === sideColor ? turnWinProb : 1 - turnWinProb;
-  }
+    if (isBook) return "book";
+    if (wasMate) return "best";
 
-  function classifyByWdlDelta(delta, isTopPolicyMove = false) {
-    if (delta <= WDL_THRESHOLDS.blunder) return "blunder";
-    if (delta <= WDL_THRESHOLDS.mistake) return "mistake";
-    if (delta <= WDL_THRESHOLDS.miss) return "miss";
-    if (delta < WDL_THRESHOLDS.inaccuracy) return "inaccuracy";
-    if (delta >= WDL_THRESHOLDS.brilliant) return "brilliant";
-    if (
-      delta >= WDL_THRESHOLDS.best ||
-      (isTopPolicyMove && delta >= WDL_THRESHOLDS.bestMinTopDelta)
-    ) {
-      return "best";
-    }
-    if (delta >= WDL_THRESHOLDS.excellent) return "excellent";
-    if (delta >= WDL_THRESHOLDS.great) return "great";
+    const lowProb = typeof moveProbability === "number" && moveProbability < REVIEW_THRESHOLDS.lowProbMax;
+
+    if (lowProb && deltaPct >= REVIEW_THRESHOLDS.brilliantPct) return "brilliant";
+    if (sfBestMove && moveUci === sfBestMove) return "best";
+    if (maiaBestMove && moveUci === maiaBestMove && deltaPct >= 0) return "best";
+
+    if (deltaPct <= REVIEW_THRESHOLDS.blunderPct) return "blunder";
+    if (deltaPct <= REVIEW_THRESHOLDS.mistakePct) return "mistake";
+    if (lowProb && deltaPct <= REVIEW_THRESHOLDS.missPct) return "miss";
+    if (deltaPct <= REVIEW_THRESHOLDS.inaccuracyPct) return "inaccuracy";
+
+    if (deltaPct >= REVIEW_THRESHOLDS.excellentPct) return "excellent";
+    if (deltaPct >= REVIEW_THRESHOLDS.greatPct) return "great";
     return "good";
   }
 
-  async function evaluateMoveWithWdlDelta(preFen, postFen, moveObj, moveNumber, showVisuals = true) {
-    const ready = await ensureMaiaReady();
-    const maiaEngine = window.engine;
+  async function evaluateMoveWithStockfish(preFen, postFen, moveObj, moveNumber, showVisuals = true) {
     const moverColor = moveObj.color;
-    const isPlayerMove = moverColor === app.playerColor;
-    const eloSelf = isPlayerMove ? app.yourElo : app.maiaElo;
-    const eloOppo = isPlayerMove ? app.maiaElo : app.yourElo;
-
-    if (!ready || !maiaEngine || typeof maiaEngine.evaluate !== "function") {
-      const isBookFallback = moveNumber <= WDL_THRESHOLDS.bookMaxPly;
-      const badgeKey = isBookFallback ? "book" : "good";
-      if (showVisuals) {
-        renderRatingBadge(moveObj.to, badgeKey);
-      }
-      return {
-        ratingLabel: "good",
-        badgeKey,
-        delta: 0,
-        preWin: 0.5,
-        postWin: 0.5,
-        isBook: isBookFallback
-      };
-    }
-
     const uci = moveObj.from + moveObj.to + (moveObj.promotion || "");
-    const preChess = new Chess(preFen);
 
-    const preEval = await maiaEngine.evaluate(preChess, eloSelf, eloOppo);
-    const turnInPre = preChess.turn();
-    const preRawWin = typeof preEval?.value === "number" ? preEval.value : 0.5;
-    const preWin = turnInPre === moverColor ? preRawWin : 1 - preRawWin;
+    const [preMaia, preSf, postSf] = await Promise.all([
+      evaluateMaiaFen(preFen),
+      evaluateStockfishFen(preFen, REVIEW_THRESHOLDS.sfDepth),
+      evaluateStockfishFen(postFen, REVIEW_THRESHOLDS.sfDepth)
+    ]);
 
-    const topUci = preEval?.policy ? Object.keys(preEval.policy)[0] : null;
-    const isTopPolicyMove = topUci === uci;
+    const preMoverWinPct =
+      preSf && typeof preSf.whiteWinPct === "number"
+        ? (moverColor === "w" ? preSf.whiteWinPct : 100 - preSf.whiteWinPct)
+        : preMaia.moverWinProb * 100;
 
-    const postWin = await getSideWinProb(maiaEngine, postFen, moverColor, eloSelf, eloOppo);
-    const delta = postWin - preWin;
-    const ratingLabel = classifyByWdlDelta(delta, isTopPolicyMove);
-    const isBook =
-      moveNumber <= WDL_THRESHOLDS.bookMaxPly &&
-      ratingLabel !== "blunder" &&
-      ratingLabel !== "mistake" &&
-      ratingLabel !== "miss";
+    const postChess = new Chess(postFen);
+    const wasMate = postChess.in_checkmate();
 
-    const badgeKey = isBook ? "book" : ratingLabel;
+    const postMoverWinPct = wasMate
+      ? 100
+      : postSf && typeof postSf.whiteWinPct === "number"
+      ? (moverColor === "w" ? postSf.whiteWinPct : 100 - postSf.whiteWinPct)
+      : (1 - preMaia.moverWinProb) * 100;
+
+    const deltaPct = postMoverWinPct - preMoverWinPct;
+    const moveProbability =
+      preMaia.policy && typeof preMaia.policy[uci] === "number"
+        ? preMaia.policy[uci]
+        : 0;
+
+    const ratingLabel = classifyReviewMove({
+      deltaPct,
+      moveUci: uci,
+      sfBestMove: preSf?.bestMove || null,
+      maiaBestMove: preMaia.bestUci || null,
+      moveProbability,
+      moveNumber,
+      wasMate
+    });
+
+    const motifs = await detectMoveMotifs(preFen, uci);
 
     if (showVisuals) {
-      renderRatingBadge(moveObj.to, badgeKey);
-      await refreshBoardAnalysisForFen(postFen);
+      renderRatingBadge(moveObj.to, ratingLabel);
+      await refreshBoardAnalysisForFen(postFen, { preFen, uci });
     }
 
-    return { ratingLabel, badgeKey, delta, preWin, postWin, isBook };
+    return {
+      ratingLabel,
+      badgeKey: ratingLabel,
+      deltaPct,
+      motifs
+    };
   }
 
   function createEmptyStats() {
@@ -426,16 +713,16 @@
       B: 0,
       M: 0,
       X: 0,
-      totalDelta: 0,
+      totalDeltaPct: 0,
       moveCount: 0
     };
   }
 
   function recordSideStat(stats, evalInfo) {
     stats.moveCount += 1;
-    stats.totalDelta += evalInfo.delta;
+    stats.totalDeltaPct += evalInfo.deltaPct;
 
-    if (evalInfo.isBook) stats.B += 1;
+    if (evalInfo.ratingLabel === "book") stats.B += 1;
     if (evalInfo.ratingLabel === "miss" || evalInfo.ratingLabel === "mistake") stats.M += 1;
     if (evalInfo.ratingLabel === "blunder") stats.X += 1;
   }
@@ -445,6 +732,7 @@
     moves: [],
     moveFens: [],
     moveBadges: [],
+    moveMotifs: [],
     index: 0,
     preparing: false,
     showBoard: true,
@@ -465,12 +753,13 @@
       const prevMode = app.mode;
 
       try {
-        await ensureMaiaReady();
+        await Promise.all([ensureMaiaReady(), ensureStockfishReady()]);
 
         const parser = new Chess();
-        const loaded = typeof parser.load_pgn === "function"
-          ? parser.load_pgn(pgn)
-          : parser.loadPgn(pgn);
+        const loaded =
+          typeof parser.load_pgn === "function"
+            ? parser.load_pgn(pgn)
+            : parser.loadPgn(pgn);
 
         if (!loaded) {
           throw new Error("Could not parse PGN for review.");
@@ -481,6 +770,7 @@
         const validatedMoves = [];
         const preMoveFens = [];
         const computedBadges = [];
+        const computedMotifs = [];
 
         if (this.showBoard) {
           app.mode = "review";
@@ -488,12 +778,14 @@
           this.moves = [];
           this.moveFens = [];
           this.moveBadges = [];
+          this.moveMotifs = [];
           this.index = 0;
           app.selectedSquare = null;
           app.legalTargets = [];
           app.lastMove = null;
           app.bestMoveArrows = { maia: null, stockfish: null };
           renderRatingBadge(null, null);
+          renderMotifPanel([], "");
 
           updateReviewFraction();
           app.renderBoard();
@@ -517,7 +809,7 @@
           validatedMoves.push(applied);
           preMoveFens.push(fenBefore);
 
-          const evalInfo = await evaluateMoveWithWdlDelta(
+          const evalInfo = await evaluateMoveWithStockfish(
             fenBefore,
             fenAfter,
             applied,
@@ -525,6 +817,7 @@
             this.showBoard
           );
           computedBadges.push(evalInfo.badgeKey);
+          computedMotifs.push(evalInfo.motifs);
 
           if (applied.color === app.playerColor) {
             recordSideStat(this.stats.you, evalInfo);
@@ -536,6 +829,7 @@
             this.moves = validatedMoves.slice();
             this.moveFens = preMoveFens.slice();
             this.moveBadges = computedBadges.slice();
+            this.moveMotifs = computedMotifs.slice();
             this.index = validatedMoves.length;
             app.lastMove = { from: applied.from, to: applied.to };
             updateReviewFraction();
@@ -555,8 +849,10 @@
             this.index = sweepGame.history().length;
             const prevMove = this.index > 0 ? validatedMoves[this.index - 1] : null;
             const prevBadge = this.index > 0 ? computedBadges[this.index - 1] : null;
+            const prevMotifs = this.index > 0 ? computedMotifs[this.index - 1] : [];
             app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
             renderRatingBadge(prevMove?.to || null, prevBadge);
+            renderMotifPanel(prevMotifs, "");
             updateReviewFraction();
             app.renderBoard();
             app.renderMoveBar();
@@ -573,13 +869,15 @@
           this.moves = validatedMoves;
           this.moveFens = preMoveFens;
           this.moveBadges = computedBadges;
+          this.moveMotifs = computedMotifs;
           this.index = 0;
           app.lastMove = null;
           renderRatingBadge(null, null);
+          renderMotifPanel([], "");
           updateReviewFraction();
           app.renderBoard();
           app.renderMoveBar();
-          await refreshBoardAnalysisForFen(sweepGame.fen());
+          await refreshBoardAnalysisForFen(sweepGame.fen(), null);
         } else {
           app.mode = prevMode;
         }
@@ -603,13 +901,15 @@
 
       const prevMove = this.index > 0 ? this.moves[this.index - 1] : null;
       const prevBadge = this.index > 0 ? this.moveBadges[this.index - 1] : null;
+      const prevMotifs = this.index > 0 ? this.moveMotifs[this.index - 1] : [];
       app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
       renderRatingBadge(prevMove?.to || null, prevBadge);
+      renderMotifPanel(prevMotifs, "");
 
       updateReviewFraction();
       app.renderBoard();
       app.renderMoveBar();
-      await refreshBoardAnalysisForFen(this.game.fen());
+      await refreshBoardAnalysisForFen(this.game.fen(), null);
     },
 
     async stepForward() {
@@ -622,6 +922,7 @@
       if (!applied) return;
 
       const postFen = this.game.fen();
+      const uci = applied.from + applied.to + (applied.promotion || "");
       this.index++;
       app.lastMove = { from: applied.from, to: applied.to };
 
@@ -634,8 +935,10 @@
       app.renderBoard();
       app.renderMoveBar();
 
-      const evalInfo = await evaluateMoveWithWdlDelta(preFen, postFen, applied, moveNumber, true);
+      const evalInfo = await evaluateMoveWithStockfish(preFen, postFen, applied, moveNumber, true);
       this.moveBadges[this.index - 1] = evalInfo.badgeKey;
+      this.moveMotifs[this.index - 1] = evalInfo.motifs;
+      renderMotifPanel(evalInfo.motifs, "");
       app.renderBoard();
 
       if (applied.color === app.playerColor) {
@@ -647,13 +950,13 @@
   };
 
   window.buttonChess = function () {
-    window.location.href = `${app.rootPrefix}play/`;
+    window.location.href = `${getRootPrefix()}play/`;
   };
   window.buttonPuzzles = function () {
-    window.location.href = `${app.rootPrefix}puzzle/`;
+    window.location.href = `${getRootPrefix()}puzzle/`;
   };
   window.buttonOpenings = function () {
-    window.location.href = `${app.rootPrefix}openings/`;
+    window.location.href = `${getRootPrefix()}openings/`;
   };
   window.buttonSettings = function () {};
 
@@ -668,7 +971,16 @@
       app.isFlipped = !app.isFlipped;
       app.renderBoard();
       const activeFen = app.review.game ? app.review.game.fen() : app.game.fen();
-      await refreshBoardAnalysisForFen(activeFen);
+      const currentMove = app.review.index > 0 ? app.review.moves[app.review.index - 1] : null;
+      const currentPreFen = app.review.index > 0 ? app.review.moveFens[app.review.index - 1] : null;
+      const motifArg =
+        currentMove && currentPreFen
+          ? {
+              preFen: currentPreFen,
+              uci: currentMove.from + currentMove.to + (currentMove.promotion || "")
+            }
+          : null;
+      await refreshBoardAnalysisForFen(activeFen, motifArg);
     });
 
     app.renderBoard();
