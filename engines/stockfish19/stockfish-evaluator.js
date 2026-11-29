@@ -1,5 +1,5 @@
 class StockfishEvaluator {
-  constructor({ workerUrl = "./engines/stockfish19/stockfish.js?v=1" } = {}) {
+  constructor({ workerUrl = "./engines/stockfish19/stockfish19.js?v=1" } = {}) {
     this.workerUrl = workerUrl;
     this.worker = null;
     this.ready = false;
