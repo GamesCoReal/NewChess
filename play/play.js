@@ -4,6 +4,12 @@
   let maiaLoadError = null;
   let maiaInitPromise = null;
 
+  function openReviewPage(record) {
+    if (!record?.pgn) return;
+    localStorage.setItem(app.REVIEW_HANDOFF_KEY, JSON.stringify(record));
+    window.location.href = `${app.rootPrefix}review/`;
+  }
+
   function countMovesBySide() {
     const history = app.game.history({ verbose: true });
     let yourMoves = 0;
@@ -123,7 +129,6 @@
 
     const card = document.createElement("div");
     card.className = "elo-card";
-    card.dataset.pgn = record.pgn || "";
     card.innerHTML = `
       <div class="card-header">
         <span class="card-delta">${record.delta}</span>
@@ -134,29 +139,25 @@
           <div class="col-title">You</div>
           <div>${record.yourElo}</div>
           <div>-%</div>
-          <div>B ${s.youB}</div>
-          <div>M ${s.youM}</div>
-          <div>X ${s.youX}</div>
-          <div>WDL Δ ${s.youAvgDelta}</div>
+          <div>B${s.youB}</div>
+          <div>M${s.youM}</div>
+          <div>X${s.youX}</div>
         </div>
         <div class="card-divider"></div>
         <div class="card-col">
           <div class="col-title">Maia</div>
-          <div>${record.maiaVersion} (${record.maiaElo})</div>
+          <div>${record.maiaElo}</div>
           <div>-%</div>
-          <div>B ${s.maiaB}</div>
-          <div>M ${s.maiaM}</div>
-          <div>X ${s.maiaX}</div>
-          <div>WDL Δ ${s.maiaAvgDelta}</div>
+          <div>B${s.maiaB}</div>
+          <div>M${s.maiaM}</div>
+          <div>X${s.maiaX}</div>
         </div>
       </div>
       <div class="card-footer">${record.movesLine}</div>
     `;
 
     card.addEventListener("click", () => {
-      if (record.pgn && app.review?.prepareReview) {
-        app.review.prepareReview(record.pgn, 0, true);
-      }
+      openReviewPage(record);
     });
 
     app.cardsRowEl.appendChild(card);
@@ -209,8 +210,8 @@
     document.getElementById("endgame-popup")?.classList.add("hidden");
     app.isGameOver = false;
 
-    if (record && app.review?.prepareReview) {
-      app.review.prepareReview(record.pgn, 0, true);
+    if (record) {
+      openReviewPage(record);
     }
   }
 
@@ -228,7 +229,6 @@
         <div class="endgame-columns">
           <div class="endgame-col">
             <div class="endgame-col-title">You</div>
-            <div class="endgame-stat-row"><span>-%</span></div>
             <div class="endgame-stat-row"><span>moves:</span><span id="endgame-you-moves">0</span></div>
             <div class="endgame-stat-row"><span>B:</span><span id="endgame-you-book">0</span></div>
             <div class="endgame-stat-row"><span>M:</span><span id="endgame-you-miss">0</span></div>
@@ -237,7 +237,6 @@
           </div>
           <div class="endgame-col">
             <div class="endgame-col-title">Maia</div>
-            <div class="endgame-stat-row"><span>-%</span></div>
             <div class="endgame-stat-row"><span>moves:</span><span id="endgame-maia-moves">0</span></div>
             <div class="endgame-stat-row"><span>B:</span><span id="endgame-maia-book">0</span></div>
             <div class="endgame-stat-row"><span>M:</span><span id="endgame-maia-miss">0</span></div>
@@ -246,8 +245,8 @@
           </div>
         </div>
         <div class="endgame-actions">
-          <button type="button" class="endgame-btn" id="endgame-new-game-btn">New Game</button>
-          <button type="button" class="endgame-btn" id="endgame-review-btn">Review</button>
+          <button type="button" class="btn endgame-btn" id="endgame-new-game-btn">New Game</button>
+          <button type="button" class="btn endgame-btn" id="endgame-review-btn">Review</button>
         </div>
       </div>
     `;
@@ -340,9 +339,8 @@
           throw new Error("window.engine is not available.");
         }
 
-        const root = app.rootPrefix || "../";
         await Promise.all([
-          tensorRef.initMoveTables(`${root}engines/maia3/data/`),
+          tensorRef.initMoveTables(`${app.rootPrefix}engines/maia3/data/`),
           typeof engine.load === "function" ? engine.load() : Promise.resolve()
         ]);
 
@@ -499,17 +497,13 @@
   };
   window.buttonSettings = function () {};
   window.buttonChess = function () {
-    if (app.mode === "review") {
-      app.review?.exitReview?.();
-      return;
-    }
-    window.location.href = `${app.rootPrefix || "../"}play/`;
+    window.location.href = `${app.rootPrefix}play/`;
   };
   window.buttonPuzzles = function () {
-    window.location.href = `${app.rootPrefix || "../"}puzzle/`;
+    window.location.href = `${app.rootPrefix}puzzle/`;
   };
   window.buttonOpenings = function () {
-    window.location.href = `${app.rootPrefix || "../"}openings/`;
+    window.location.href = `${app.rootPrefix}openings/`;
   };
   window.chessModeButtons = function () {};
 

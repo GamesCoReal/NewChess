@@ -1,5 +1,5 @@
 (function () {
-  const rootPrefix = document.body?.dataset?.root || "./";
+  const rootPrefix = document.body?.dataset?.root || "../";
   const initialMode = document.body?.dataset?.mode || "chess";
 
   window.ChessApp = {
@@ -8,6 +8,7 @@
     PIECE_PATH: `${rootPrefix}assets/visuals/pieces`,
     PIECE_EXT: ".png",
     SAVED_GAMES_KEY: "chess_saved_games",
+    REVIEW_HANDOFF_KEY: "chess_review_handoff",
     COLOR_MAP: { w: "white", b: "black" },
     TYPE_MAP: {
       p: "pawn",
@@ -18,7 +19,7 @@
       k: "king"
     },
 
-    mode: initialMode, // "chess" | "review" | "puzzles" | "openings"
+    mode: initialMode,
     playerColor: "w",
     yourElo: 250,
     maiaElo: 250,
@@ -49,6 +50,7 @@
     },
 
     renderBoard() {
+      if (!this.boardEl) return;
       const existingPopup = document.getElementById("endgame-popup");
       const wasPopupVisible = existingPopup && !existingPopup.classList.contains("hidden");
 
@@ -116,6 +118,7 @@
     },
 
     renderMoveBar() {
+      if (!this.moveBarEl) return;
       const activeGame = this.getActiveGame();
       const history = activeGame.history();
       this.moveBarEl.innerHTML = "";

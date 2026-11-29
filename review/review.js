@@ -1,6 +1,7 @@
 (function (app) {
   // =========================================================================
   // WDL DELTA THRESHOLDS (adjust freely to tune move classification)
+  // delta = postWinProb - preWinProb (from the moving side's perspective)
   // =========================================================================
   const WDL_THRESHOLDS = {
     blunder: -0.18,
@@ -14,49 +15,12 @@
     bookMaxPly: 8
   };
 
-  function ensureReviewBar() {
-    let bar = document.getElementById("review-controls");
-    if (bar) return bar;
-
-    bar = document.createElement("div");
-    bar.id = "review-controls";
-    bar.className = "review-controls hidden";
-    bar.innerHTML = `
-      <button type="button" class="btn btn-pill" id="review-hint-btn">Hint</button>
-      <div class="review-fraction" aria-label="Move progress">
-        <span class="review-num" id="review-num">0</span>
-        <span class="review-den" id="review-den">0</span>
-      </div>
-      <button type="button" class="btn btn-pill" id="review-flip-btn">Flip</button>
-    `;
-
-    bar.querySelector("#review-hint-btn").addEventListener("click", () => {
-      app.review.showHint();
-    });
-
-    bar.querySelector("#review-flip-btn").addEventListener("click", () => {
-      app.isFlipped = !app.isFlipped;
-      app.renderBoard();
-    });
-
-    if (app.moveBarEl && app.moveBarEl.parentNode) {
-      app.moveBarEl.parentNode.insertBefore(bar, app.moveBarEl);
-    } else {
-      document.body.appendChild(bar);
-    }
-
-    return bar;
-  }
-
   function updateReviewFraction() {
-    const numEl = document.getElementById("review-num");
-    const denEl = document.getElementById("review-den");
-    if (!numEl || !denEl) return;
-
+    const fracEl = document.getElementById("review-fraction");
+    if (!fracEl) return;
     const total = app.review?.moves?.length || 0;
     const current = app.review?.index || 0;
-    numEl.textContent = String(current);
-    denEl.textContent = String(total);
+    fracEl.textContent = `${current} / ${total}`;
   }
 
   function sleep(ms) {
@@ -134,11 +98,16 @@
       ratingLabel !== "blunder" &&
       ratingLabel !== "miss";
 
+    const pctChange = `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1)}%`;
     if (logToConsole) {
-      const pctChange = `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1)}%`;
       console.log(
         `[Review Move ${moveNumber}] ${moveObj.san} (${uci}) | WDL: ${(preWin * 100).toFixed(1)}% -> ${(postWin * 100).toFixed(1)}% (${pctChange}) | ${ratingLabel}${isBook ? " [book]" : ""}`
       );
+    }
+
+    const verdictEl = document.getElementById("review-move-verdict");
+    if (logToConsole && verdictEl) {
+      verdictEl.textContent = `${moveObj.san}: ${ratingLabel} (${pctChange})`;
     }
 
     return { ratingLabel, delta, preWin, postWin, isBook };
@@ -173,14 +142,6 @@
     stats: {
       you: createEmptyStats(),
       maia: createEmptyStats()
-    },
-
-    showHint() {
-      const nextMove = this.moves?.[this.index];
-      if (!nextMove) return;
-      app.selectedSquare = nextMove.from;
-      app.legalTargets = [nextMove.to];
-      app.renderBoard();
     },
 
     async prepareReview(pgn, moveIntervalMs = 0, show = true) {
@@ -219,7 +180,6 @@
           app.legalTargets = [];
           app.lastMove = null;
 
-          ensureReviewBar().classList.remove("hidden");
           updateReviewFraction();
           app.renderBoard();
           app.renderMoveBar();
@@ -314,11 +274,6 @@
       }
     },
 
-    openSavedGame(savedRecord) {
-      if (!savedRecord?.pgn) return;
-      this.prepareReview(savedRecord.pgn, 0, true);
-    },
-
     stepBackward() {
       if (!this.game || this.preparing || this.index <= 0) return;
       this.game.undo();
@@ -326,8 +281,6 @@
 
       const prevMove = this.index > 0 ? this.moves[this.index - 1] : null;
       app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
-      app.selectedSquare = null;
-      app.legalTargets = [];
 
       updateReviewFraction();
       app.renderBoard();
@@ -346,8 +299,6 @@
       const postFen = this.game.fen();
       this.index++;
       app.lastMove = { from: applied.from, to: applied.to };
-      app.selectedSquare = null;
-      app.legalTargets = [];
 
       updateReviewFraction();
       app.renderBoard();
@@ -359,25 +310,45 @@
       } else {
         recordSideStat(this.stats.maia, evalInfo);
       }
-    },
-
-    exitReview() {
-      this.game = null;
-      this.moves = [];
-      this.moveFens = [];
-      this.index = 0;
-      this.showBoard = true;
-
-      document.getElementById("review-controls")?.classList.add("hidden");
-      app.mode = document.body?.dataset?.mode || "chess";
-      app.selectedSquare = null;
-      app.legalTargets = [];
-      app.lastMove = null;
-
-      app.renderBoard();
-      app.renderMoveBar();
     }
   };
 
-  window.reviewModeButtons = function () {};
+  window.buttonChess = function () {
+    window.location.href = `${app.rootPrefix}play/`;
+  };
+  window.buttonPuzzles = function () {
+    window.location.href = `${app.rootPrefix}puzzle/`;
+  };
+  window.buttonOpenings = function () {
+    window.location.href = `${app.rootPrefix}openings/`;
+  };
+  window.buttonSettings = function () {};
+
+  if (app.mode === "review") {
+    document.getElementById("review-back-btn")?.addEventListener("click", () => {
+      app.review.stepBackward();
+    });
+    document.getElementById("review-forward-btn")?.addEventListener("click", () => {
+      app.review.stepForward();
+    });
+    document.getElementById("review-flip-btn")?.addEventListener("click", () => {
+      app.isFlipped = !app.isFlipped;
+      app.renderBoard();
+    });
+
+    app.renderBoard();
+    app.renderMoveBar();
+
+    try {
+      const handoffRaw = localStorage.getItem(app.REVIEW_HANDOFF_KEY);
+      if (handoffRaw) {
+        const handoff = JSON.parse(handoffRaw);
+        if (handoff?.pgn) {
+          app.review.prepareReview(handoff.pgn, 0, true);
+        }
+      }
+    } catch (err) {
+      console.warn("Could not load review handoff:", err);
+    }
+  }
 })(window.ChessApp);
