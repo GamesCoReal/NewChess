@@ -319,7 +319,6 @@
       const workerNames = [
         "stockfish19-lite-single.js",
         "stockfish19.js",
-        "stockfish.js"
       ];
 
       for (const dir of dirs) {
