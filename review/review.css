@@ -4,6 +4,18 @@
   color: #aeb5be;
 }
 
+.review-move-rating {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+}
+
+.review-move-rating img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
 .eval-bars {
   display: flex;
   gap: 5px;

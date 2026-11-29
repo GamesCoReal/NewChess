@@ -5,6 +5,7 @@
   // =========================================================================
   const WDL_THRESHOLDS = {
     blunder: -0.18,
+    mistake: -0.12,
     miss: -0.09,
     inaccuracy: -0.03,
     great: 0.03,
@@ -195,6 +196,21 @@
     }
   }
 
+  function renderRatingBadge(square, ratingKey) {
+    app.activeRating = square && ratingKey ? { square, key: ratingKey } : null;
+
+    const rowSlot = document.getElementById("review-move-rating");
+    if (rowSlot) {
+      rowSlot.innerHTML = "";
+      if (ratingKey) {
+        const img = document.createElement("img");
+        img.src = `${app.RATING_PATH}/${app.getRatingFilename(ratingKey)}`;
+        img.alt = ratingKey;
+        rowSlot.appendChild(img);
+      }
+    }
+  }
+
   async function refreshEvalBarsForFen(fen) {
     const pos = new Chess(fen);
     let maiaWhiteWinProb = 0.5;
@@ -244,6 +260,7 @@
 
   function classifyByWdlDelta(delta, isTopPolicyMove = false) {
     if (delta <= WDL_THRESHOLDS.blunder) return "blunder";
+    if (delta <= WDL_THRESHOLDS.mistake) return "mistake";
     if (delta <= WDL_THRESHOLDS.miss) return "miss";
     if (delta < WDL_THRESHOLDS.inaccuracy) return "inaccuracy";
     if (delta >= WDL_THRESHOLDS.brilliant) return "brilliant";
@@ -258,7 +275,7 @@
     return "good";
   }
 
-  async function evaluateMoveWithWdlDelta(preFen, postFen, moveObj, moveNumber, logToConsole = true) {
+  async function evaluateMoveWithWdlDelta(preFen, postFen, moveObj, moveNumber, showVisuals = true) {
     const ready = await ensureMaiaReady();
     const maiaEngine = window.engine;
     const moverColor = moveObj.color;
@@ -267,15 +284,18 @@
     const eloOppo = isPlayerMove ? app.maiaElo : app.yourElo;
 
     if (!ready || !maiaEngine || typeof maiaEngine.evaluate !== "function") {
-      if (logToConsole) {
-        console.log(`[Review #${moveNumber}] ${moveObj.san}: Maia 3 engine unavailable`);
+      const isBookFallback = moveNumber <= WDL_THRESHOLDS.bookMaxPly;
+      const badgeKey = isBookFallback ? "book" : "good";
+      if (showVisuals) {
+        renderRatingBadge(moveObj.to, badgeKey);
       }
       return {
         ratingLabel: "good",
+        badgeKey,
         delta: 0,
         preWin: 0.5,
         postWin: 0.5,
-        isBook: moveNumber <= WDL_THRESHOLDS.bookMaxPly
+        isBook: isBookFallback
       };
     }
 
@@ -296,27 +316,19 @@
     const isBook =
       moveNumber <= WDL_THRESHOLDS.bookMaxPly &&
       ratingLabel !== "blunder" &&
+      ratingLabel !== "mistake" &&
       ratingLabel !== "miss";
 
-    const pctChange = `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1)}%`;
-    if (logToConsole) {
-      console.log(
-        `[Review Move ${moveNumber}] ${moveObj.san} (${uci}) | WDL: ${(preWin * 100).toFixed(1)}% -> ${(postWin * 100).toFixed(1)}% (${pctChange}) | ${ratingLabel}${isBook ? " [book]" : ""}`
-      );
-    }
+    const badgeKey = isBook ? "book" : ratingLabel;
 
-    const verdictEl = document.getElementById("review-move-verdict");
-    if (logToConsole && verdictEl) {
-      verdictEl.textContent = `${moveObj.san}: ${ratingLabel} (${pctChange})`;
-    }
-
-    if (logToConsole) {
+    if (showVisuals) {
+      renderRatingBadge(moveObj.to, badgeKey);
       const maiaWhiteWin = moverColor === "w" ? postWin : 1 - postWin;
       const sfInfo = await evaluateStockfishFen(postFen, 12);
       updateEvalBarsDisplay(maiaWhiteWin, sfInfo);
     }
 
-    return { ratingLabel, delta, preWin, postWin, isBook };
+    return { ratingLabel, badgeKey, delta, preWin, postWin, isBook };
   }
 
   function createEmptyStats() {
@@ -334,7 +346,7 @@
     stats.totalDelta += evalInfo.delta;
 
     if (evalInfo.isBook) stats.B += 1;
-    if (evalInfo.ratingLabel === "miss") stats.M += 1;
+    if (evalInfo.ratingLabel === "miss" || evalInfo.ratingLabel === "mistake") stats.M += 1;
     if (evalInfo.ratingLabel === "blunder") stats.X += 1;
   }
 
@@ -342,6 +354,7 @@
     game: null,
     moves: [],
     moveFens: [],
+    moveBadges: [],
     index: 0,
     preparing: false,
     showBoard: true,
@@ -377,16 +390,19 @@
         const sweepGame = new Chess();
         const validatedMoves = [];
         const preMoveFens = [];
+        const computedBadges = [];
 
         if (this.showBoard) {
           app.mode = "review";
           this.game = sweepGame;
           this.moves = [];
           this.moveFens = [];
+          this.moveBadges = [];
           this.index = 0;
           app.selectedSquare = null;
           app.legalTargets = [];
           app.lastMove = null;
+          renderRatingBadge(null, null);
 
           updateReviewFraction();
           app.renderBoard();
@@ -417,6 +433,7 @@
             i + 1,
             this.showBoard
           );
+          computedBadges.push(evalInfo.badgeKey);
 
           if (applied.color === app.playerColor) {
             recordSideStat(this.stats.you, evalInfo);
@@ -427,6 +444,7 @@
           if (this.showBoard) {
             this.moves = validatedMoves.slice();
             this.moveFens = preMoveFens.slice();
+            this.moveBadges = computedBadges.slice();
             this.index = validatedMoves.length;
             app.lastMove = { from: applied.from, to: applied.to };
             updateReviewFraction();
@@ -445,7 +463,9 @@
           if (this.showBoard) {
             this.index = sweepGame.history().length;
             const prevMove = this.index > 0 ? validatedMoves[this.index - 1] : null;
+            const prevBadge = this.index > 0 ? computedBadges[this.index - 1] : null;
             app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
+            renderRatingBadge(prevMove?.to || null, prevBadge);
             updateReviewFraction();
             app.renderBoard();
             app.renderMoveBar();
@@ -461,8 +481,10 @@
           this.game = sweepGame;
           this.moves = validatedMoves;
           this.moveFens = preMoveFens;
+          this.moveBadges = computedBadges;
           this.index = 0;
           app.lastMove = null;
+          renderRatingBadge(null, null);
           updateReviewFraction();
           app.renderBoard();
           app.renderMoveBar();
@@ -489,7 +511,9 @@
       this.index--;
 
       const prevMove = this.index > 0 ? this.moves[this.index - 1] : null;
+      const prevBadge = this.index > 0 ? this.moveBadges[this.index - 1] : null;
       app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
+      renderRatingBadge(prevMove?.to || null, prevBadge);
 
       updateReviewFraction();
       app.renderBoard();
@@ -510,11 +534,19 @@
       this.index++;
       app.lastMove = { from: applied.from, to: applied.to };
 
+      const cachedBadge = this.moveBadges[this.index - 1];
+      if (cachedBadge) {
+        renderRatingBadge(applied.to, cachedBadge);
+      }
+
       updateReviewFraction();
       app.renderBoard();
       app.renderMoveBar();
 
       const evalInfo = await evaluateMoveWithWdlDelta(preFen, postFen, applied, moveNumber, true);
+      this.moveBadges[this.index - 1] = evalInfo.badgeKey;
+      app.renderBoard();
+
       if (applied.color === app.playerColor) {
         recordSideStat(this.stats.you, evalInfo);
       } else {

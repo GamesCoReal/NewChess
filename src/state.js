@@ -7,6 +7,19 @@
     game: new Chess(),
     PIECE_PATH: `${rootPrefix}assets/visuals/pieces`,
     PIECE_EXT: ".png",
+    RATING_PATH: `${rootPrefix}assets/visuals/ratings`,
+    RATING_FILES: {
+      best: "best.png",
+      blunder: "blunder.png",
+      book: "book.png",
+      brilliant: "brilliant.png",
+      excellent: "excelent.png",
+      good: "good.png",
+      great: "great.png",
+      inaccuracy: "innacuracy.png",
+      miss: "miss.png",
+      mistake: "mistake.png"
+    },
     SAVED_GAMES_KEY: "chess_saved_games",
     REVIEW_HANDOFF_KEY: "chess_review_handoff",
     COLOR_MAP: { w: "white", b: "black" },
@@ -33,6 +46,7 @@
     selectedSquare: null,
     legalTargets: [],
     lastMove: null,
+    activeRating: null,
     lastEndGameState: null,
 
     boardEl: document.getElementById("board"),
@@ -41,6 +55,10 @@
 
     getPieceFilename(piece) {
       return `${this.COLOR_MAP[piece.color]}_${this.TYPE_MAP[piece.type]}${this.PIECE_EXT}`;
+    },
+
+    getRatingFilename(ratingKey) {
+      return this.RATING_FILES[ratingKey] || "good.png";
     },
 
     getActiveGame() {
@@ -105,6 +123,14 @@
             img.src = `${this.PIECE_PATH}/${this.getPieceFilename(piece)}`;
             img.alt = `${this.COLOR_MAP[piece.color]} ${this.TYPE_MAP[piece.type]}`;
             sq.appendChild(img);
+          }
+
+          if (this.activeRating && this.activeRating.square === squareName && this.activeRating.key) {
+            const badge = document.createElement("img");
+            badge.className = "rating-badge";
+            badge.src = `${this.RATING_PATH}/${this.getRatingFilename(this.activeRating.key)}`;
+            badge.alt = this.activeRating.key;
+            sq.appendChild(badge);
           }
 
           sq.addEventListener("click", () => this.onSquareClick(squareName));

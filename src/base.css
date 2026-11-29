@@ -144,6 +144,17 @@ body {
   z-index: 2;
 }
 
+.rating-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 34%;
+  height: 34%;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 4;
+}
+
 .coord-rank {
   position: absolute;
   top: 2px;
