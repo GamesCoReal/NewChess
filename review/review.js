@@ -315,7 +315,10 @@
         }
       }
 
-      const dirs = getStockfishBaseDirs();
+      const dirs = [
+        "../engines/stockfish19/",
+      ];
+
       const workerNames = [
         "stockfish19-lite-single.js",
         "stockfish19.js",
