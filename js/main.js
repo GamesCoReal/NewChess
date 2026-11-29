@@ -7,6 +7,14 @@
     app.play.runMaiaTurn();
   }
 
+  document.querySelectorAll(".elo-card[data-pgn]").forEach((card) => {
+    card.addEventListener("click", () => {
+      if (card.dataset.pgn && app.review?.prepareReview) {
+        app.review.prepareReview(card.dataset.pgn, 0, true);
+      }
+    });
+  });
+
   window.buttonSettings = function () {};
 
   window.buttonChess = function () {

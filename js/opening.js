@@ -4,6 +4,7 @@
       app.mode = "openings";
       app.selectedSquare = null;
       app.legalTargets = [];
+      app.lastMove = null;
       app.renderBoard();
       app.renderMoveBar();
     }

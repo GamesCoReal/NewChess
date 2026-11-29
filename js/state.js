@@ -15,9 +15,12 @@ window.ChessApp = {
 
   mode: "chess", // "chess" | "review" | "puzzles" | "openings"
   playerColor: "w",
+  yourElo: 250,
   maiaElo: 250,
+  maiaVersion: "Maia 3",
   isFlipped: false,
   isGameOver: false,
+  gameLogged: false,
   maiaThinking: false,
   maiaTurnInFlight: false,
   maiaTurnFailed: false,
@@ -28,6 +31,7 @@ window.ChessApp = {
 
   boardEl: document.getElementById("board"),
   moveBarEl: document.getElementById("move-bar"),
+  cardsRowEl: document.getElementById("cards-row"),
 
   getPieceFilename(piece) {
     return `${this.COLOR_MAP[piece.color]}_${this.TYPE_MAP[piece.type]}${this.PIECE_EXT}`;

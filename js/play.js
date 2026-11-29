@@ -141,22 +141,9 @@
     if (app.isGameOver) return;
 
     const winnerColor = app.playerColor === "w" ? "b" : "w";
+    app.gameLogged = false;
     app.endgame.endGame(winnerColor, "resign");
     app.renderBoard();
-
-    const existingGames = JSON.parse(localStorage.getItem(app.SAVED_GAMES_KEY) || "[]");
-    existingGames.push({
-      id: Date.now(),
-      date: new Date().toISOString(),
-      playerColor: app.playerColor,
-      maiaElo: app.maiaElo,
-      result: app.playerColor === "w" ? "0-1" : "1-0",
-      reason: "resignation",
-      pgn: app.game.pgn(),
-      fen: app.game.fen(),
-      moves: app.game.history()
-    });
-    localStorage.setItem(app.SAVED_GAMES_KEY, JSON.stringify(existingGames));
   }
 
   app.play = {

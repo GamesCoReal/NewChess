@@ -6,6 +6,7 @@
       app.mode = "puzzles";
       app.selectedSquare = null;
       app.legalTargets = [];
+      app.lastMove = null;
       app.renderBoard();
       app.renderMoveBar();
     },

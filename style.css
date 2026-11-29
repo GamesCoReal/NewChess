@@ -359,3 +359,38 @@ body {
   border: none;
   cursor: pointer;
 }
+
+.review-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.review-controls.hidden {
+  display: none;
+}
+
+.review-fraction {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+  font-weight: 700;
+  font-size: 0.9rem;
+  min-width: 28px;
+}
+
+.review-num {
+  padding-bottom: 2px;
+  border-bottom: 1.5px solid currentColor;
+  width: 100%;
+  text-align: center;
+}
+
+.review-den {
+  padding-top: 2px;
+  width: 100%;
+  text-align: center;
+}
