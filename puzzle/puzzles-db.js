@@ -274,12 +274,15 @@ function managePuzzleDatabasesForRating(rating) {
 // ---------- sql.js engine (loaded once, reused for every database) ----------
 
 let sqlJsPromise = null;
+
 function getSQL() {
   if (!sqlJsPromise) {
     sqlJsPromise = initSqlJs({
-      locateFile: (file) => new URL(`./engines/sql/${file}`, document.baseURI).href,
+      locateFile: (file) =>
+        `${window.location.origin}/NewChess/engines/sql/${file}`,
     });
   }
+
   return sqlJsPromise;
 }
 
