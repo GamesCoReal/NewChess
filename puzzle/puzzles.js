@@ -2,8 +2,10 @@
   "use strict";
 
   const RATING_KEY = "chess_puzzle_rating";
+  const MAIA_RATING_KEY = "chess_maia_puzzle_rating";
   const HISTORY_KEY = "chess_puzzle_history";
   const RECENT_KEY = "chess_recent_puzzle_fens";
+  const PREFS_KEY = "chess_puzzle_prefs";
   const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
   // Elo-style rating tuning: faster solves score higher, slower solves drop,
@@ -27,14 +29,16 @@
   };
 
   let puzzleRating = Math.max(399, parseInt(localStorage.getItem(RATING_KEY) || "399", 10) || 399);
+  let maiaRating = Math.max(399, parseInt(localStorage.getItem(MAIA_RATING_KEY) || String(puzzleRating), 10) || puzzleRating);
   let recentFens = loadJson(RECENT_KEY, []);
   let puzzleHistory = loadJson(HISTORY_KEY, []);
+  let prefs = Object.assign({ reverseSolver: true, showMotifs: true }, loadJson(PREFS_KEY, {}));
 
   let pzGame = null;
   let pzSolution = [];
   let pzIndex = 0;
   let pzPlayerColor = "w";
-  let pzFlipped = false;
+  let pzFlipped = false; // Always keep `pzPlayerColor` on bottom
   let pzLocked = false;
   let pzBusy = false;
   let selectedSq = null;
@@ -63,8 +67,14 @@
   const moveListEl = document.getElementById("pz-move-list");
   const historyEl = document.getElementById("pz-history");
   const yourRatingEl = document.getElementById("pz-your-rating");
+  const maiaRatingEl = document.getElementById("pz-maia-rating");
   const pzRatingEl = document.getElementById("pz-puzzle-rating");
   const dbBadgeEl = document.getElementById("pz-db-badge");
+
+  const settingsModalEl = document.getElementById("pz-settings-modal");
+  const ratingInputEl = document.getElementById("pz-rating-input");
+  const reverseToggleEl = document.getElementById("pz-reverse-toggle");
+  const motifsToggleEl = document.getElementById("pz-motifs-toggle");
 
   function loadJson(key, fallback) {
     try {
@@ -107,7 +117,6 @@
 
   function pieceImgSrc(piece) {
     const color = piece.color === "w" ? "white" : "black";
-
     const names = {
       p: "pawn",
       n: "knight",
@@ -116,7 +125,6 @@
       q: "queen",
       k: "king"
     };
-
     return `../assets/visuals/pieces/${color}_${names[piece.type]}.png`;
   }
 
@@ -126,6 +134,7 @@
 
   function updateRatingLabels(puzzleElo = null) {
     if (yourRatingEl) yourRatingEl.textContent = String(puzzleRating);
+    if (maiaRatingEl) maiaRatingEl.textContent = String(maiaRating);
     if (pzRatingEl && puzzleElo !== null) pzRatingEl.textContent = String(puzzleElo);
     if (dbBadgeEl && window.PuzzleDB?.ranges) {
       const match = window.PuzzleDB.ranges.find((r) => puzzleRating >= r.min && puzzleRating <= r.max);
@@ -135,9 +144,12 @@
 
   function updateSideIndicator() {
     if (!sideBoxEl) return;
-    sideBoxEl.classList.toggle("w", pzPlayerColor === "w");
-    sideBoxEl.classList.toggle("b", pzPlayerColor === "b");
-    const label = `Find best move for ${pzPlayerColor === "w" ? "White" : "Black"}`;
+    const activeTurn = pzGame?.turn() || pzPlayerColor;
+    const isMe = activeTurn === pzPlayerColor;
+    sideBoxEl.classList.toggle("w", activeTurn === "w");
+    sideBoxEl.classList.toggle("b", activeTurn === "b");
+    const sideName = activeTurn === "w" ? "White" : "Black";
+    const label = isMe ? `Me (${sideName})` : `Maia (${sideName})`;
     sideBoxEl.title = label;
     sideBoxEl.setAttribute("aria-label", label);
   }
@@ -169,7 +181,7 @@
     const token = ++analysisToken;
     updateSideIndicator();
 
-    if (!pzGame || pzLocked || pzBusy || pzGame.turn() !== pzPlayerColor) {
+    if (!prefs.showMotifs || !pzGame || pzLocked || pzBusy || pzGame.turn() !== pzPlayerColor) {
       setInsights("—", "—");
       return;
     }
@@ -221,7 +233,7 @@
   async function runReverseFenSolver() {
     const token = ++reverseToken;
     reverseMove = null;
-    if (!pzGame || typeof window.ReverseFenSolver?.findLikelyLastMove !== "function") return;
+    if (!prefs.reverseSolver || !pzGame || typeof window.ReverseFenSolver?.findLikelyLastMove !== "function") return;
     const targetFen = pzGame.fen();
 
     try {
@@ -232,7 +244,7 @@
 
       const res = await window.ReverseFenSolver.findLikelyLastMove(
         targetFen,
-        Math.max(399, Number(puzzleRating) || 1000)
+        Math.max(399, Number(maiaRating) || 1000)
       );
       if (token !== reverseToken || !pzGame || pzGame.fen() !== targetFen) return;
 
@@ -338,6 +350,7 @@
 
   function renderBoard() {
     if (!boardEl || !pzGame) return;
+    pzFlipped = pzPlayerColor === "b";
     boardEl.innerHTML = "";
 
     const boardData = pzGame.board();
@@ -423,6 +436,16 @@
     moveListEl.parentElement.scrollLeft = moveListEl.parentElement.scrollWidth;
   }
 
+  function classifyOutcome(rawResult, usedHints) {
+    if (rawResult === "gave-up" || rawResult === "failed" || usedHints >= 2) {
+      return { tier: "failed", label: "Failed" };
+    }
+    if (usedHints === 1) {
+      return { tier: "assisted", label: "Assisted" };
+    }
+    return { tier: "solved", label: "Solved" };
+  }
+
   function renderHistory() {
     if (!historyEl) return;
     historyEl.replaceChildren();
@@ -435,6 +458,7 @@
     }
 
     for (const item of puzzleHistory.slice(0, 24)) {
+      const outcome = classifyOutcome(item.result, item.hintsUsed ?? 0);
       const card = document.createElement("div");
       card.className = "pz-hcard";
 
@@ -442,8 +466,8 @@
       top.className = "pz-hcard-top";
 
       const res = document.createElement("span");
-      res.className = `pz-hcard-res ${item.result === "solved" ? "solved" : "gave-up"}`;
-      res.textContent = item.result === "solved" ? "Solved" : "Gave Up";
+      res.className = `pz-hcard-res ${outcome.tier}`;
+      res.textContent = outcome.label;
 
       const elo = document.createElement("span");
       elo.className = "pz-hcard-meta";
@@ -470,7 +494,7 @@
     const puzzleElo = Number(currentPuzzle?.rating) || puzzleRating;
     const expected = 1 / (1 + Math.pow(10, (puzzleElo - puzzleRating) / 399));
 
-    if (gaveUp) {
+    if (gaveUp || hintsUsed >= 2) {
       return Math.round(RATING_K * (-1 - expected));
     }
 
@@ -493,23 +517,30 @@
     return Math.round(RATING_K * (perf - expected));
   }
 
-  function finishPuzzle(result) {
+  function finishPuzzle(rawResult) {
     pzLocked = true;
     hintStage = 0;
     hintFromSq = null;
     hintToSq = null;
     renderHintOverlay();
 
-    const delta = computeRatingDelta(result === "gave-up");
+    const outcome = classifyOutcome(rawResult, hintsUsed);
+    const delta = computeRatingDelta(outcome.tier === "failed");
     ratingBeforePuzzle = puzzleRating;
     puzzleRating = clamp(puzzleRating + delta, 399, 3000);
     localStorage.setItem(RATING_KEY, String(puzzleRating));
+
+    const oppElo = Number(currentPuzzle?.rating) || maiaRating;
+    maiaRating = clamp(Math.round((maiaRating + oppElo) / 2), 399, 3000);
+    localStorage.setItem(MAIA_RATING_KEY, String(maiaRating));
+
     updateRatingLabels(currentPuzzle?.rating ?? null);
 
     const elapsedSecs = Math.max(0, (performance.now() - puzzleStartedAt) / 1000);
     puzzleHistory.unshift({
       id: currentPuzzle?.id || currentPuzzle?.fen || String(Date.now()),
-      result,
+      result: outcome.tier,
+      hintsUsed,
       rating: currentPuzzle?.rating,
       ratingBefore: ratingBeforePuzzle,
       ratingAfter: puzzleRating,
@@ -523,7 +554,7 @@
     renderHistory();
     analyzeTargetMoveMotifs();
 
-    return { delta, elapsedSecs };
+    return { delta, elapsedSecs, outcome };
   }
 
   function applyUciMove(uci) {
@@ -578,7 +609,7 @@
       lastFrom = null;
       lastTo = null;
 
-      // Puzzle DB starts before opponent's setup move at solution[0]
+      // Puzzle DB starts before Maia's setup move at solution[0]
       if (pzSolution.length > 0) {
         const setupMove = applyUciMove(pzSolution[0]);
         if (setupMove) pzIndex = 1;
@@ -591,9 +622,10 @@
       pzBusy = false;
 
       updateRatingLabels(puzzle.rating);
+      updateSideIndicator();
       renderBoard();
       renderMoveList();
-      setStatus(`Find the best move for ${pzPlayerColor === "w" ? "White" : "Black"}.`);
+      setStatus(`Me (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
       analyzeTargetMoveMotifs();
       runReverseFenSolver();
     } catch (err) {
@@ -658,8 +690,8 @@
     await animateGlide(from, to, 170);
 
     if (pzIndex >= pzSolution.length) {
-      const { delta, elapsedSecs } = finishPuzzle("solved");
-      setStatus(`Solved in ${elapsedSecs.toFixed(1)}s (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+      const { delta, elapsedSecs, outcome } = finishPuzzle("solved");
+      setStatus(`${outcome.label} in ${elapsedSecs.toFixed(1)}s (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
       setTimeout(() => {
         if (pzLocked) loadPuzzleForCurrentRating();
       }, 800);
@@ -667,7 +699,9 @@
     }
 
     pzBusy = true;
+    updateSideIndicator();
     setInsights("—", "—");
+    setStatus("Maia is replying...");
     await new Promise((r) => setTimeout(r, 350));
 
     const replyUci = pzSolution[pzIndex];
@@ -682,20 +716,22 @@
     pzBusy = false;
 
     if (pzIndex >= pzSolution.length) {
-      const { delta, elapsedSecs } = finishPuzzle("solved");
-      setStatus(`Solved in ${elapsedSecs.toFixed(1)}s (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+      const { delta, elapsedSecs, outcome } = finishPuzzle("solved");
+      setStatus(`${outcome.label} in ${elapsedSecs.toFixed(1)}s (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
       setTimeout(() => {
         if (pzLocked) loadPuzzleForCurrentRating();
       }, 800);
       return;
     }
 
-    setStatus(`Find the best move for ${pzPlayerColor === "w" ? "White" : "Black"}.`);
+    updateSideIndicator();
+    setStatus(`Me (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
     analyzeTargetMoveMotifs();
   }
 
   function handleHintClick() {
     if (!pzGame || pzLocked || pzBusy || pzGame.turn() !== pzPlayerColor) return;
+    if (hintsUsed >= 2) return;
     const uci = pzSolution[pzIndex];
     if (!uci || uci.length < 4) return;
 
@@ -708,13 +744,13 @@
       hintToSq = null;
       hintStage = 1;
       selectedSq = null;
-      setStatus(`Hint 1: piece on ${from.toUpperCase()} — click Hint again for the target square.`);
+      setStatus(`Hint 1 (Assisted): piece on ${from.toUpperCase()} — click Hint again for the target square.`);
     } else if (hintStage === 1) {
       hintsUsed++;
       hintFromSq = from;
       hintToSq = to;
       hintStage = 2;
-      setStatus(`Hint 2: ${from.toUpperCase()} → ${to.toUpperCase()}`);
+      setStatus(`Hint 2 (Failed if used): ${from.toUpperCase()} → ${to.toUpperCase()}`);
     }
 
     renderBoard();
@@ -737,12 +773,62 @@
     }
 
     pzBusy = false;
-    const { delta } = finishPuzzle("gave-up");
-    setStatus(`Solution: ${remainingSan.join(" ")} (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+    const { delta } = finishPuzzle("failed");
+    setStatus(`Failed — Solution: ${remainingSan.join(" ")} (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+  }
+
+  function openSettingsModal() {
+    if (!settingsModalEl) return;
+    if (ratingInputEl) ratingInputEl.value = String(puzzleRating);
+    if (reverseToggleEl) reverseToggleEl.checked = Boolean(prefs.reverseSolver);
+    if (motifsToggleEl) motifsToggleEl.checked = Boolean(prefs.showMotifs);
+    settingsModalEl.hidden = false;
+    settingsModalEl.setAttribute("aria-hidden", "false");
+  }
+
+  function closeSettingsModal() {
+    if (!settingsModalEl) return;
+    settingsModalEl.hidden = true;
+    settingsModalEl.setAttribute("aria-hidden", "true");
+  }
+
+  function saveSettingsModal() {
+    const nextRating = clamp(parseInt(ratingInputEl?.value || String(puzzleRating), 10) || puzzleRating, 399, 3000);
+    const ratingChanged = nextRating !== puzzleRating;
+    puzzleRating = nextRating;
+    localStorage.setItem(RATING_KEY, String(puzzleRating));
+
+    prefs = {
+      reverseSolver: Boolean(reverseToggleEl?.checked),
+      showMotifs: Boolean(motifsToggleEl?.checked)
+    };
+    saveJson(PREFS_KEY, prefs);
+    updateRatingLabels(currentPuzzle?.rating ?? null);
+    closeSettingsModal();
+
+    if (ratingChanged) {
+      loadPuzzleForCurrentRating();
+    } else {
+      analyzeTargetMoveMotifs();
+      if (prefs.reverseSolver) runReverseFenSolver();
+      else {
+        reverseMove = null;
+        renderBoard();
+      }
+    }
   }
 
   document.getElementById("pz-hint-btn")?.addEventListener("click", handleHintClick);
   document.getElementById("pz-giveup-btn")?.addEventListener("click", handleGiveUpClick);
+  document.getElementById("pz-settings-btn")?.addEventListener("click", openSettingsModal);
+  document.getElementById("pz-settings-close")?.addEventListener("click", closeSettingsModal);
+  document.getElementById("pz-settings-backdrop")?.addEventListener("click", closeSettingsModal);
+  document.getElementById("pz-save-settings-btn")?.addEventListener("click", saveSettingsModal);
+  document.getElementById("pz-reset-history-btn")?.addEventListener("click", () => {
+    puzzleHistory = [];
+    saveJson(HISTORY_KEY, puzzleHistory);
+    renderHistory();
+  });
 
   renderHistory();
   updateRatingLabels(null);

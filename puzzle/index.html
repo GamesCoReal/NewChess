@@ -4,17 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
   <title>Puzzles — NewChess</title>
-  <link rel="stylesheet" href="./puzzles.css?v=1">
+  <link rel="stylesheet" href="./puzzles.css?v=2">
 </head>
 <body>
   <main class="pz-wrap">
+    <nav class="pz-nav" aria-label="Primary navigation">
+      <a href="../index.html" class="pz-nav-btn">Chess</a>
+      <a href="./index.html" class="pz-nav-btn active" aria-current="page">Puzzles</a>
+      <a href="../openings/index.html" class="pz-nav-btn">Openings</a>
+      <button type="button" id="pz-settings-btn" class="pz-nav-btn">Settings</button>
+    </nav>
+
     <header class="pz-top">
       <div class="pz-title-group">
         <h1 class="pz-title">Puzzles</h1>
         <span class="pz-badge" id="pz-db-badge">DB</span>
       </div>
       <div class="pz-ratings">
-        <span>You: <strong id="pz-your-rating">399</strong></span>
+        <span>Me: <strong id="pz-your-rating">399</strong></span>
+        <span>Maia: <strong id="pz-maia-rating">399</strong></span>
         <span>Puzzle: <strong id="pz-puzzle-rating">—</strong></span>
       </div>
     </header>
@@ -48,12 +56,40 @@
     </section>
   </main>
 
+  <div id="pz-settings-modal" class="pz-modal" hidden aria-hidden="true">
+    <div class="pz-modal-backdrop" id="pz-settings-backdrop"></div>
+    <div class="pz-modal-card" role="dialog" aria-modal="true" aria-labelledby="pz-settings-title">
+      <div class="pz-modal-head">
+        <h2 id="pz-settings-title">Puzzle Settings</h2>
+        <button type="button" id="pz-settings-close" class="pz-icon-btn" aria-label="Close settings">✕</button>
+      </div>
+      <div class="pz-modal-body">
+        <label class="pz-field">
+          <span>Your Puzzle Rating (Elo)</span>
+          <input type="number" id="pz-rating-input" min="399" max="3000" step="1">
+        </label>
+        <label class="pz-toggle">
+          <input type="checkbox" id="pz-reverse-toggle" checked>
+          <span>Highlight ReverseFenSolver last move</span>
+        </label>
+        <label class="pz-toggle">
+          <input type="checkbox" id="pz-motifs-toggle" checked>
+          <span>Show target move Pros &amp; Cons motifs</span>
+        </label>
+      </div>
+      <div class="pz-modal-foot">
+        <button type="button" id="pz-reset-history-btn" class="pz-danger-btn">Clear History</button>
+        <button type="button" id="pz-save-settings-btn" class="pz-save-btn">Save</button>
+      </div>
+    </div>
+  </div>
+
   <script src="../src/chess.min.js" defer></script>
   <script src="../src/reverse-fen-solver.js" defer></script>
   <script src="../engines/maia3/maia-tensor.js" defer></script>
   <script src="../engines/maia3/maia-engine.js" defer></script>
   <script src="../engines/sql/sql-wasm.js" defer></script>
   <script src="puzzles-db.js?v=1" defer></script>
-  <script src="puzzles.js?v=1" defer></script>
+  <script src="puzzles.js?v=2" defer></script>
 </body>
 </html>
