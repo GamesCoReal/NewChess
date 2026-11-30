@@ -5,7 +5,7 @@
   const MAX_ELO = 2599;
   const STEP = 100;
   const THRESHOLD_OFFSET = 50; // Switch to next bucket at xx50 (e.g., 350 -> 0400_0499, 450 -> 0500_0599, ...)
-  const DB_DIR = "./elo_bracket/";
+  const DB_DIR = "./elo_brackets/";
 
   let sqlPromise = null;
   let activeDb = null;
