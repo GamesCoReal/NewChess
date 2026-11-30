@@ -106,7 +106,18 @@
   }
 
   function pieceImgSrc(piece) {
-    return `../images/pieces/${piece.type}${piece.color}.png`;
+    const color = piece.color === "w" ? "white" : "black";
+
+    const names = {
+      p: "pawn",
+      n: "knight",
+      b: "bishop",
+      r: "rook",
+      q: "queen",
+      k: "king"
+    };
+
+    return `../assets/visuals/pieces/${color}_${names[piece.type]}.png`;
   }
 
   function setStatus(msg) {
