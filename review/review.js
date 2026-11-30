@@ -185,16 +185,9 @@
   // STOCKFISH 19 INTEGRATION (engines/stockfish19/)
   // =========================================================================
   function getStockfishBaseDirs() {
-    const root = getRootPrefix();
-    const originRoot = `${window.location.origin}/NewChess/`;
-    return Array.from(
-      new Set([
-        originRoot + "engines/stockfish19/",
-        `${root}engines/stockfish19/`,
-        "../engines/stockfish19/",
-        "./engines/stockfish19/"
-      ])
-    );
+    return [
+      `${window.location.origin}/NewChess/engines/stockfish19/`
+    ];
   }
 
   function loadEvaluatorScriptIfNeeded() {
@@ -644,46 +637,37 @@
     document.head.appendChild(style);
   }
 
-  function clearBoardArrows() {
-    const boardEl = document.getElementById("board");
-    if (!boardEl) return;
-    boardEl.querySelectorAll(".newchess-dual-arrows-svg").forEach((el) => el.remove());
-  }
-
   function applyBestMoveArrows(maiaUci, sfUci) {
     injectArrowStylesIfNeeded();
-    // Keep app.bestMoveArrows cleared so app.renderBoard() does not render duplicate arrows
     app.bestMoveArrows = {
-      maia: null,
-      stockfish: null
+      maia: maiaUci || null,
+      stockfish: sfUci || null
     };
+    app.renderBoard();
 
     const boardEl = document.getElementById("board");
     if (!boardEl) return;
 
-    clearBoardArrows();
+    const existingOverlay = boardEl.querySelector(".newchess-dual-arrows-svg");
+    if (existingOverlay) existingOverlay.remove();
 
     const arrowsToDraw = [];
-    const normMaia = typeof maiaUci === "string" && maiaUci.length >= 4 ? maiaUci.slice(0, 4) : null;
-    const normSf = typeof sfUci === "string" && sfUci.length >= 4 ? sfUci.slice(0, 4) : null;
-
-    if (normSf) {
+    if (sfUci && sfUci.length >= 4) {
       arrowsToDraw.push({
-        from: normSf.slice(0, 2),
-        to: normSf.slice(2, 4),
+        from: sfUci.slice(0, 2),
+        to: sfUci.slice(2, 4),
         color: "#e53935",
-        id: "sf-arrow-head",
-        offset: 0
+        id: "sf-arrow-head"
       });
     }
-    if (normMaia) {
-      const sameMove = normSf && normMaia === normSf;
+    if (maiaUci && maiaUci.length >= 4) {
+      const sameMove = sfUci && maiaUci.slice(0, 4) === sfUci.slice(0, 4);
       arrowsToDraw.push({
-        from: normMaia.slice(0, 2),
-        to: normMaia.slice(2, 4),
+        from: maiaUci.slice(0, 2),
+        to: maiaUci.slice(2, 4),
         color: "#1e88e5",
         id: "maia-arrow-head",
-        offset: sameMove ? 1.5 : 0
+        offset: sameMove ? 1.4 : 0
       });
     }
 
@@ -747,88 +731,6 @@
     }
 
     boardEl.appendChild(svg);
-  }
-
-  function sqToBoardPercent(sq) {
-    const file = sq.charCodeAt(0) - 97;
-    const rank = parseInt(sq[1], 10);
-    const col = app.isFlipped ? 7 - file : file;
-    const row = app.isFlipped ? rank - 1 : 8 - rank;
-    return {
-      leftPct: col * 12.5,
-      topPct: row * 12.5
-    };
-  }
-
-  function animatePieceGlide(fromSq, toSq, durationMs = 190) {
-    return new Promise((resolve) => {
-      if (!fromSq || !toSq || fromSq === toSq) {
-        resolve();
-        return;
-      }
-      const boardEl = document.getElementById("board");
-      if (!boardEl) {
-        resolve();
-        return;
-      }
-
-      const boardRect = boardEl.getBoundingClientRect();
-      if (!boardRect.width || !boardRect.height) {
-        resolve();
-        return;
-      }
-
-      const toEl = boardEl.querySelector(`[data-square="${toSq}"]`);
-      const pieceSource =
-        (toEl && (toEl.querySelector("img, svg, .piece, span") || toEl)) || null;
-
-      let ghost = null;
-      if (pieceSource) {
-        if (pieceSource.tagName === "IMG" || pieceSource.tagName === "SVG") {
-          ghost = pieceSource.cloneNode(true);
-        } else {
-          const innerImg = pieceSource.querySelector("img, svg");
-          ghost = innerImg ? innerImg.cloneNode(true) : null;
-        }
-      }
-
-      if (!ghost) {
-        resolve();
-        return;
-      }
-
-      const startPos = sqToBoardPercent(fromSq);
-      const endPos = sqToBoardPercent(toSq);
-      const sqSizePx = boardRect.width / 8;
-
-      ghost.classList.add("newchess-glide-piece");
-      ghost.style.position = "absolute";
-      ghost.style.left = `${startPos.leftPct}%`;
-      ghost.style.top = `${startPos.topPct}%`;
-      ghost.style.width = `${sqSizePx}px`;
-      ghost.style.height = `${sqSizePx}px`;
-      ghost.style.pointerEvents = "none";
-      ghost.style.zIndex = "20";
-      ghost.style.transition = `left ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1), top ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-      ghost.style.willChange = "left, top";
-
-      const origVisibility = pieceSource.style.visibility;
-      pieceSource.style.visibility = "hidden";
-      boardEl.appendChild(ghost);
-
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          ghost.style.left = `${endPos.leftPct}%`;
-          ghost.style.top = `${endPos.topPct}%`;
-        });
-      });
-
-      setTimeout(() => {
-        pieceSource.style.visibility = origVisibility || "";
-        ghost.remove();
-        resolve();
-      }, durationMs + 30);
-    });
   }
 
   async function refreshBoardAnalysisForFen(fen, moveForMotifs = null) {
@@ -1080,7 +982,6 @@
             updateReviewFraction();
             app.renderBoard();
             app.renderMoveBar();
-            await animatePieceGlide(applied.from, applied.to, 150);
 
             if (moveIntervalMs > 0) {
               await sleep(moveIntervalMs);
@@ -1102,9 +1003,6 @@
             updateReviewFraction();
             app.renderBoard();
             app.renderMoveBar();
-            if (prevMove) {
-              await animatePieceGlide(prevMove.to, prevMove.from, 150);
-            }
 
             if (moveIntervalMs > 0) {
               await sleep(moveIntervalMs);
@@ -1158,9 +1056,6 @@
       updateReviewFraction();
       app.renderBoard();
       app.renderMoveBar();
-      if (prevMove) {
-        await animatePieceGlide(prevMove.to, prevMove.from, 180);
-      }
       await refreshBoardAnalysisForFen(this.game.fen(), null);
     },
 
@@ -1186,7 +1081,6 @@
       updateReviewFraction();
       app.renderBoard();
       app.renderMoveBar();
-      await animatePieceGlide(applied.from, applied.to, 180);
 
       const evalInfo = await evaluateMoveWithStockfish(preFen, postFen, applied, moveNumber, true);
       this.moveBadges[this.index - 1] = evalInfo.badgeKey;
