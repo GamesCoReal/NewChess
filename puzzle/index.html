@@ -1,32 +1,59 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Puzzles</title>
-  <link rel="stylesheet" href="../style.css" />
-  <link rel="stylesheet" href="../src/base.css" />
-  <link rel="stylesheet" href="./puzzles.css" />
-  <link rel="stylesheet" href="../review/review.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Puzzles — NewChess</title>
+  <link rel="stylesheet" href="./puzzles.css?v=1">
 </head>
-<body data-mode="puzzles" data-root="../">
-  <div class="top-nav">
-    <button type="button" class="btn btn-pill" onclick="buttonChess()">Play</button>
-    <button type="button" class="btn btn-pill" onclick="buttonPuzzles()">Puzzles</button>
-    <button type="button" class="btn btn-pill" onclick="buttonOpenings()">Openings</button>
-    <button type="button" class="btn btn-pill" onclick="buttonSettings()">Settings</button>
-    <button type="button" class="btn btn-pill" onclick="buttonResign()">Resign</button>
-    <button type="button" class="btn btn-pill" onclick="buttonDraw()">Draw</button>
-    <button type="button" class="btn btn-pill" onclick="buttonFlip()">Flip</button>
-  </div>
+<body>
+  <main class="pz-wrap">
+    <header class="pz-top">
+      <div class="pz-title-group">
+        <h1 class="pz-title">Puzzles</h1>
+        <span class="pz-badge" id="pz-db-badge">DB</span>
+      </div>
+      <div class="pz-ratings">
+        <span>You: <strong id="pz-your-rating">399</strong></span>
+        <span>Puzzle: <strong id="pz-puzzle-rating">—</strong></span>
+      </div>
+    </header>
 
-  <div id="board" class="board"></div>
-  <div class="move-bar" id="move-bar"></div>
-  <div class="cards-row" id="cards-row"></div>
+    <div id="pz-status" class="pz-status" aria-live="polite">Loading puzzle database...</div>
 
-  <script src="../chess.min.js"></script>
-  <script src="../src/state.js"></script>
-  <script src="../review/review.js"></script>
-  <script src="./puzzles.js"></script>
+    <section id="pz-insights" class="pz-insights" aria-live="polite">
+      <div class="pz-insights-lines">
+        <div id="pz-pros" class="pz-pro">Pros: —</div>
+        <div id="pz-cons" class="pz-con">Cons: —</div>
+      </div>
+      <span id="pz-side-indicator" class="pz-side-box w" aria-label="Side to move"></span>
+    </section>
+
+    <div class="pz-board-frame" id="pz-board-frame">
+      <div id="pz-board" class="pz-board" role="grid" aria-label="Chess puzzle board"></div>
+    </div>
+
+    <div class="pz-controls">
+      <button type="button" id="pz-giveup-btn">Give Up</button>
+      <button type="button" id="pz-hint-btn" class="primary">Hint</button>
+    </div>
+
+    <div class="pz-moves">
+      <div id="pz-move-list"></div>
+    </div>
+
+    <section class="pz-history-wrap">
+      <h2 class="pz-history-title">Past Puzzles</h2>
+      <div id="pz-history" class="pz-history-grid"></div>
+    </section>
+  </main>
+
+  <script src="../chess.min.js" defer></script>
+  <script src="../engines/maia3/maia-tensor.js" defer></script>
+  <script src="../engines/maia3/maia-engine.js" defer></script>
+  <script src="../puzzle/reverse-fen-solver.js" defer></script>
+  <script src="../engines/sql/sql-wasm.js" defer></script>
+  <script src="../data/puzzles-db.js?v=4" defer></script>
+  <script src="./puzzles.js?v=1" defer></script>
 </body>
 </html>

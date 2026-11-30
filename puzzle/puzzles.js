@@ -1,43 +1,739 @@
-(function (app) {
-  app.puzzles = {
-    game: null,
+(function () {
+  "use strict";
 
-    enterPuzzleMode() {
-      app.mode = "puzzles";
-      app.selectedSquare = null;
-      app.legalTargets = [];
-      app.lastMove = null;
-      app.renderBoard();
-      app.renderMoveBar();
-    },
+  const RATING_KEY = "chess_puzzle_rating";
+  const HISTORY_KEY = "chess_puzzle_history";
+  const RECENT_KEY = "chess_recent_puzzle_fens";
+  const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-    handleSquareClick(square) {
-      // Puzzle move handling goes here
+  // Elo-style rating tuning: faster solves score higher, slower solves drop,
+  // and each hint or wrong attempt lowers your score.
+  const RATING_K = 60;
+  const BASE_SECS_PER_MOVE = 8;
+  const TIME_WINDOW_MULT = 3;
+  const HINT_PENALTY = 0.22;
+  const WRONG_PENALTY = 0.22;
+
+  const NEGATIVE_MOTIFS = new Set([
+    "hangs", "loses_castling", "bishop_pair_lost", "bad_bishop", "knight_on_rim",
+    "iqp_self", "hanging_pawns_self", "color_complex_self", "doubled_pawns_self",
+    "backward_pawn_self", "isolated_pawn", "trades_when_behind"
+  ]);
+  const NEUTRAL_MOTIFS = new Set(["stalemate", "insufficient_material"]);
+
+  const UNICODE_PIECES = {
+    wp: "♙", wn: "♘", wb: "♗", wr: "♖", wq: "♕", wk: "♔",
+    bp: "♟", bn: "♞", bb: "♝", br: "♜", bq: "♛", bk: "♚"
+  };
+
+  let puzzleRating = Math.max(399, parseInt(localStorage.getItem(RATING_KEY) || "399", 10) || 399);
+  let recentFens = loadJson(RECENT_KEY, []);
+  let puzzleHistory = loadJson(HISTORY_KEY, []);
+
+  let pzGame = null;
+  let pzSolution = [];
+  let pzIndex = 0;
+  let pzPlayerColor = "w";
+  let pzFlipped = false;
+  let pzLocked = false;
+  let pzBusy = false;
+  let selectedSq = null;
+  let lastFrom = null;
+  let lastTo = null;
+  let reverseMove = null;
+  let hintStage = 0; // 0: none, 1: highlight `from` square, 2: draw arrow/line `from` -> `to`
+  let hintFromSq = null;
+  let hintToSq = null;
+  let hintsUsed = 0;
+  let wrongTries = 0;
+  let puzzleStartedAt = 0;
+  let ratingBeforePuzzle = puzzleRating;
+  let currentPuzzle = null;
+
+  let analysisToken = 0;
+  let reverseToken = 0;
+  let motifModulePromise = null;
+
+  const boardEl = document.getElementById("pz-board");
+  const boardFrameEl = document.getElementById("pz-board-frame");
+  const statusEl = document.getElementById("pz-status");
+  const prosEl = document.getElementById("pz-pros");
+  const consEl = document.getElementById("pz-cons");
+  const sideBoxEl = document.getElementById("pz-side-indicator");
+  const moveListEl = document.getElementById("pz-move-list");
+  const historyEl = document.getElementById("pz-history");
+  const yourRatingEl = document.getElementById("pz-your-rating");
+  const pzRatingEl = document.getElementById("pz-puzzle-rating");
+  const dbBadgeEl = document.getElementById("pz-db-badge");
+
+  function loadJson(key, fallback) {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || "null");
+      return parsed ?? fallback;
+    } catch {
+      return fallback;
     }
-  };
+  }
 
-  window.buttonPuzzles = function () {
-    if (window.location.pathname.includes("/puzzles/")) {
-      app.puzzles.enterPuzzleMode();
-    } else {
-      window.location.href = `${app.rootPrefix}puzzles/index.html`;
+  function saveJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function sqId(fileIdx, rank) {
+    return FILES[fileIdx] + rank;
+  }
+
+  function sqToCenterPct(sq) {
+    const file = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10);
+    const col = pzFlipped ? 7 - file : file;
+    const row = pzFlipped ? rank - 1 : 8 - rank;
+    return { x: (col + 0.5) * 12.5, y: (row + 0.5) * 12.5 };
+  }
+
+  function sqToTopLeftPct(sq) {
+    const file = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10);
+    const col = pzFlipped ? 7 - file : file;
+    const row = pzFlipped ? rank - 1 : 8 - rank;
+    return { leftPct: col * 12.5, topPct: row * 12.5 };
+  }
+
+  function pieceImgSrc(piece) {
+    return `../images/pieces/${piece.type}${piece.color}.png`;
+  }
+
+  function setStatus(msg) {
+    if (statusEl) statusEl.textContent = msg;
+  }
+
+  function updateRatingLabels(puzzleElo = null) {
+    if (yourRatingEl) yourRatingEl.textContent = String(puzzleRating);
+    if (pzRatingEl && puzzleElo !== null) pzRatingEl.textContent = String(puzzleElo);
+    if (dbBadgeEl && window.PuzzleDB?.ranges) {
+      const match = window.PuzzleDB.ranges.find((r) => puzzleRating >= r.min && puzzleRating <= r.max);
+      dbBadgeEl.textContent = match ? match.file.replace(/^puzzles_/, "").replace(/\.sqlite$/, "") : "DB";
     }
-  };
+  }
 
-  window.buttonChess = function () {
-    window.location.href = `${app.rootPrefix}chess/index.html`;
-  };
+  function updateSideIndicator() {
+    if (!sideBoxEl) return;
+    sideBoxEl.classList.toggle("w", pzPlayerColor === "w");
+    sideBoxEl.classList.toggle("b", pzPlayerColor === "b");
+    const label = `Find best move for ${pzPlayerColor === "w" ? "White" : "Black"}`;
+    sideBoxEl.title = label;
+    sideBoxEl.setAttribute("aria-label", label);
+  }
 
-  window.buttonOpenings = function () {};
-  window.buttonSettings = function () {};
-  window.buttonResign = function () {};
-  window.buttonDraw = function () {};
-  window.buttonFlip = function () {
-    app.isFlipped = !app.isFlipped;
-    app.renderBoard();
-  };
-  window.puzzleModeButtons = function () {};
+  function setInsights(prosText, consText) {
+    if (prosEl) prosEl.textContent = `Pros: ${prosText}`;
+    if (consEl) consEl.textContent = `Cons: ${consText}`;
+  }
 
-  app.renderBoard();
-  app.renderMoveBar();
-})(window.ChessApp);
+  function loadMotifAnalyzer() {
+    if (!motifModulePromise) {
+      motifModulePromise = import("../engines/motifs/motif-detector.mjs?v=1").catch(() => null);
+    }
+    return motifModulePromise;
+  }
+
+  function formatMoveForDisplay(gameObj, uci) {
+    if (!gameObj || !uci || uci.length < 4) return uci || "";
+    const copy = new Chess(gameObj.fen());
+    const mv = copy.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci[4] || "q"
+    });
+    return mv ? mv.san : uci;
+  }
+
+  async function analyzeTargetMoveMotifs() {
+    const token = ++analysisToken;
+    updateSideIndicator();
+
+    if (!pzGame || pzLocked || pzBusy || pzGame.turn() !== pzPlayerColor) {
+      setInsights("—", "—");
+      return;
+    }
+
+    const uci = pzSolution[pzIndex];
+    if (!uci) {
+      setInsights("—", "—");
+      return;
+    }
+
+    const fen = pzGame.fen();
+    const moveLabel = formatMoveForDisplay(pzGame, uci);
+    setInsights(`Target (${moveLabel}): analyzing...`, `Target (${moveLabel}): analyzing...`);
+
+    const mod = await loadMotifAnalyzer();
+    if (token !== analysisToken) return;
+
+    if (!mod || typeof mod.analyzeMove !== "function") {
+      setInsights(`Target (${moveLabel}): None identified`, `Target (${moveLabel}): None identified`);
+      return;
+    }
+
+    try {
+      const res = await mod.analyzeMove(fen, uci);
+      if (token !== analysisToken) return;
+      const motifs = Array.isArray(res?.motifs) ? res.motifs : [];
+      const pros = [];
+      const cons = [];
+      for (const m of motifs) {
+        if (!m || NEUTRAL_MOTIFS.has(m.id)) continue;
+        const label = m.id === "hangs"
+          ? String(m.phrase || m.label || "Hangs").replace(/^Hangs:\s*/i, "")
+          : String(m.label || m.id || "").replace(/:.*/, "").trim();
+        if (!label) continue;
+        if (NEGATIVE_MOTIFS.has(m.id)) cons.push(label);
+        else pros.push(label);
+      }
+      setInsights(
+        `Target (${moveLabel}) — ${pros.join(", ") || "None identified"}`,
+        `Target (${moveLabel}) — ${cons.join(", ") || "None identified"}`
+      );
+    } catch {
+      if (token === analysisToken) {
+        setInsights(`Target (${moveLabel}): None identified`, `Target (${moveLabel}): None identified`);
+      }
+    }
+  }
+
+  async function runReverseFenSolver() {
+    const token = ++reverseToken;
+    reverseMove = null;
+    if (!pzGame || typeof window.ReverseFenSolver?.findLikelyLastMove !== "function") return;
+    const targetFen = pzGame.fen();
+
+    try {
+      if (typeof window.waitForMaia === "function") {
+        await window.waitForMaia().catch(() => {});
+      }
+      if (token !== reverseToken || !pzGame || pzGame.fen() !== targetFen) return;
+
+      const res = await window.ReverseFenSolver.findLikelyLastMove(
+        targetFen,
+        Math.max(399, Number(puzzleRating) || 1000)
+      );
+      if (token !== reverseToken || !pzGame || pzGame.fen() !== targetFen) return;
+
+      if (res?.best?.move?.from && res?.best?.move?.to) {
+        reverseMove = { from: res.best.move.from, to: res.best.move.to };
+        renderBoard();
+      }
+    } catch {
+      // Optional reverse-move highlight; fail quietly
+    }
+  }
+
+  function animateGlide(fromSq, toSq, durationMs = 170) {
+    return new Promise((resolve) => {
+      if (!fromSq || !toSq || fromSq === toSq || !boardEl || !boardFrameEl) {
+        resolve();
+        return;
+      }
+      const rect = boardEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) {
+        resolve();
+        return;
+      }
+
+      const targetCell = boardEl.querySelector(`[data-square="${toSq}"]`);
+      const pieceNode = targetCell?.querySelector(".pz-piece, .pz-piece-fallback");
+      if (!pieceNode) {
+        resolve();
+        return;
+      }
+
+      const ghost = pieceNode.cloneNode(true);
+      const start = sqToTopLeftPct(fromSq);
+      const end = sqToTopLeftPct(toSq);
+      const sqSize = rect.width / 8;
+
+      ghost.classList.add("pz-glide");
+      ghost.style.left = `${start.leftPct}%`;
+      ghost.style.top = `${start.topPct}%`;
+      ghost.style.width = `${sqSize}px`;
+      ghost.style.height = `${sqSize}px`;
+      ghost.style.transition = `left ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1), top ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+
+      const prevVis = pieceNode.style.visibility;
+      pieceNode.style.visibility = "hidden";
+      boardFrameEl.appendChild(ghost);
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          ghost.style.left = `${end.leftPct}%`;
+          ghost.style.top = `${end.topPct}%`;
+        });
+      });
+
+      setTimeout(() => {
+        pieceNode.style.visibility = prevVis || "";
+        ghost.remove();
+        resolve();
+      }, durationMs + 25);
+    });
+  }
+
+  function renderHintOverlay() {
+    boardFrameEl?.querySelectorAll(".pz-hint-overlay").forEach((n) => n.remove());
+    if (hintStage < 2 || !hintFromSq || !hintToSq || !boardFrameEl) return;
+
+    const p1 = sqToCenterPct(hintFromSq);
+    const p2 = sqToCenterPct(hintToSq);
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "pz-hint-overlay");
+    svg.setAttribute("viewBox", "0 0 100 100");
+
+    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+    const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+    marker.setAttribute("id", "pz-hint-arrow");
+    marker.setAttribute("markerWidth", "4.5");
+    marker.setAttribute("markerHeight", "4.5");
+    marker.setAttribute("refX", "3.4");
+    marker.setAttribute("refY", "2.25");
+    marker.setAttribute("orient", "auto");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+    poly.setAttribute("points", "0 0, 4.5 2.25, 0 4.5");
+    poly.setAttribute("fill", "#ffd43b");
+    marker.appendChild(poly);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", String(p1.x));
+    line.setAttribute("y1", String(p1.y));
+    line.setAttribute("x2", String(p2.x));
+    line.setAttribute("y2", String(p2.y));
+    line.setAttribute("stroke", "#ffd43b");
+    line.setAttribute("stroke-width", "1.7");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("opacity", "0.95");
+    line.setAttribute("marker-end", "url(#pz-hint-arrow)");
+    svg.appendChild(line);
+
+    boardFrameEl.appendChild(svg);
+  }
+
+  function renderBoard() {
+    if (!boardEl || !pzGame) return;
+    boardEl.innerHTML = "";
+
+    const boardData = pzGame.board();
+    const legalTo = selectedSq && !pzLocked && !pzBusy
+      ? pzGame.moves({ square: selectedSq, verbose: true }).map((m) => m.to)
+      : [];
+
+    const ranks = pzFlipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
+    const files = pzFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+
+    for (const r of ranks) {
+      for (const f of files) {
+        const sq = sqId(f, r);
+        const piece = boardData[8 - r][f];
+        const cell = document.createElement("div");
+        cell.className = "pz-sq " + (((f + r) % 2 === 0) ? "light" : "dark");
+        cell.dataset.square = sq;
+
+        if (f === files[0]) {
+          const rl = document.createElement("span");
+          rl.className = "pz-coord rank";
+          rl.textContent = String(r);
+          cell.appendChild(rl);
+        }
+        if (r === ranks[ranks.length - 1]) {
+          const fl = document.createElement("span");
+          fl.className = "pz-coord file";
+          fl.textContent = sq[0];
+          cell.appendChild(fl);
+        }
+
+        if (sq === selectedSq) cell.classList.add("selected");
+        if (sq === lastFrom || sq === lastTo) cell.classList.add("last-move");
+        if (reverseMove && (sq === reverseMove.from || sq === reverseMove.to)) cell.classList.add("reverse-move");
+        if (hintStage >= 1 && sq === hintFromSq) cell.classList.add("hint-from");
+        if (hintStage >= 2 && sq === hintToSq) cell.classList.add("hint-to");
+        if (legalTo.includes(sq)) {
+          cell.classList.add("legal");
+          if (piece) cell.classList.add("has-piece");
+        }
+
+        if (piece) {
+          const img = document.createElement("img");
+          img.className = "pz-piece";
+          img.src = pieceImgSrc(piece);
+          img.alt = `${piece.color === "w" ? "White" : "Black"} ${piece.type}`;
+          img.draggable = false;
+          img.onerror = () => {
+            if (img.dataset.fallbackApplied) return;
+            img.dataset.fallbackApplied = "1";
+            const span = document.createElement("span");
+            span.className = `pz-piece-fallback ${piece.color}`;
+            span.textContent = UNICODE_PIECES[piece.color + piece.type] || piece.type.toUpperCase();
+            img.replaceWith(span);
+          };
+          cell.appendChild(img);
+        }
+
+        cell.addEventListener("click", () => onSquareClick(sq));
+        boardEl.appendChild(cell);
+      }
+    }
+
+    renderHintOverlay();
+  }
+
+  function renderMoveList() {
+    if (!moveListEl || !pzGame) return;
+    moveListEl.replaceChildren();
+    const sans = pzGame.history();
+    sans.forEach((san, idx) => {
+      if (idx % 2 === 0) {
+        const num = document.createElement("span");
+        num.className = "pz-movenum";
+        num.textContent = `${Math.floor(idx / 2) + 1}.`;
+        moveListEl.appendChild(num);
+      }
+      const sp = document.createElement("span");
+      sp.className = "pz-move";
+      sp.textContent = san;
+      moveListEl.appendChild(sp);
+    });
+    moveListEl.parentElement.scrollLeft = moveListEl.parentElement.scrollWidth;
+  }
+
+  function renderHistory() {
+    if (!historyEl) return;
+    historyEl.replaceChildren();
+    if (!puzzleHistory.length) {
+      const empty = document.createElement("div");
+      empty.className = "pz-empty";
+      empty.textContent = "No puzzles solved yet.";
+      historyEl.appendChild(empty);
+      return;
+    }
+
+    for (const item of puzzleHistory.slice(0, 24)) {
+      const card = document.createElement("div");
+      card.className = "pz-hcard";
+
+      const top = document.createElement("div");
+      top.className = "pz-hcard-top";
+
+      const res = document.createElement("span");
+      res.className = `pz-hcard-res ${item.result === "solved" ? "solved" : "gave-up"}`;
+      res.textContent = item.result === "solved" ? "Solved" : "Gave Up";
+
+      const elo = document.createElement("span");
+      elo.className = "pz-hcard-meta";
+      elo.textContent = `${item.rating ?? "—"}`;
+
+      top.append(res, elo);
+
+      const deltaStr = `${item.ratingDelta >= 0 ? "+" : ""}${item.ratingDelta}`;
+      const secStr = Number.isFinite(item.seconds) ? `${item.seconds.toFixed(1)}s` : "";
+      const meta = document.createElement("div");
+      meta.className = "pz-hcard-meta";
+      meta.textContent = `${item.ratingBefore}→${item.ratingAfter} (${deltaStr})${secStr ? ` · ${secStr}` : ""}`;
+
+      const moves = document.createElement("div");
+      moves.className = "pz-hcard-moves";
+      moves.textContent = item.moveline || "(no moves)";
+
+      card.append(top, meta, moves);
+      historyEl.appendChild(card);
+    }
+  }
+
+  function computeRatingDelta(gaveUp = false) {
+    const puzzleElo = Number(currentPuzzle?.rating) || puzzleRating;
+    const expected = 1 / (1 + Math.pow(10, (puzzleElo - puzzleRating) / 399));
+
+    if (gaveUp) {
+      return Math.round(RATING_K * (-1 - expected));
+    }
+
+    const playerMoves = Math.max(1, Math.ceil(Math.max(1, pzSolution.length - 1) / 2));
+    const targetSecs = playerMoves * BASE_SECS_PER_MOVE;
+    const elapsedSecs = Math.max(0, (performance.now() - puzzleStartedAt) / 1000);
+
+    const timeScore = clamp(
+      1 - Math.max(0, elapsedSecs - targetSecs) / (targetSecs * TIME_WINDOW_MULT),
+      0,
+      1
+    );
+
+    const perf = clamp(
+      timeScore - HINT_PENALTY * hintsUsed - WRONG_PENALTY * wrongTries,
+      -1,
+      1
+    );
+
+    return Math.round(RATING_K * (perf - expected));
+  }
+
+  function finishPuzzle(result) {
+    pzLocked = true;
+    hintStage = 0;
+    hintFromSq = null;
+    hintToSq = null;
+    renderHintOverlay();
+
+    const delta = computeRatingDelta(result === "gave-up");
+    ratingBeforePuzzle = puzzleRating;
+    puzzleRating = clamp(puzzleRating + delta, 399, 3000);
+    localStorage.setItem(RATING_KEY, String(puzzleRating));
+    updateRatingLabels(currentPuzzle?.rating ?? null);
+
+    const elapsedSecs = Math.max(0, (performance.now() - puzzleStartedAt) / 1000);
+    puzzleHistory.unshift({
+      id: currentPuzzle?.id || currentPuzzle?.fen || String(Date.now()),
+      result,
+      rating: currentPuzzle?.rating,
+      ratingBefore: ratingBeforePuzzle,
+      ratingAfter: puzzleRating,
+      ratingDelta: delta,
+      seconds: elapsedSecs,
+      moveline: pzGame ? pzGame.history().join(" ") : "",
+      date: Date.now()
+    });
+    puzzleHistory = puzzleHistory.slice(0, 100);
+    saveJson(HISTORY_KEY, puzzleHistory);
+    renderHistory();
+    analyzeTargetMoveMotifs();
+
+    return { delta, elapsedSecs };
+  }
+
+  function applyUciMove(uci) {
+    if (!pzGame || !uci || uci.length < 4) return null;
+    const from = uci.slice(0, 2);
+    const to = uci.slice(2, 4);
+    const promotion = uci.length > 4 ? uci.slice(4) : "q";
+    const res = pzGame.move({ from, to, promotion });
+    if (!res) return null;
+    lastFrom = from;
+    lastTo = to;
+    return res;
+  }
+
+  async function loadPuzzleForCurrentRating() {
+    if (!window.PuzzleDB || typeof window.PuzzleDB.getRandomPuzzle !== "function") {
+      setStatus("PuzzleDB is unavailable.");
+      return;
+    }
+
+    pzBusy = true;
+    pzLocked = false;
+    selectedSq = null;
+    hintStage = 0;
+    hintFromSq = null;
+    hintToSq = null;
+    hintsUsed = 0;
+    wrongTries = 0;
+    reverseMove = null;
+    reverseToken++;
+
+    updateRatingLabels(null);
+    setStatus(`Loading puzzle DB for rating ${puzzleRating}...`);
+
+    try {
+      await window.PuzzleDB.manageForRating(puzzleRating);
+      const puzzle = await window.PuzzleDB.getRandomPuzzle(puzzleRating, recentFens);
+      if (!puzzle || !puzzle.fen || !Array.isArray(puzzle.solution) || !puzzle.solution.length) {
+        setStatus("No puzzle found in database.");
+        pzBusy = false;
+        return;
+      }
+
+      currentPuzzle = puzzle;
+      recentFens.push(puzzle.fen);
+      if (recentFens.length > 30) recentFens.shift();
+      saveJson(RECENT_KEY, recentFens);
+
+      pzGame = new Chess(puzzle.fen);
+      pzSolution = puzzle.solution.slice();
+      pzIndex = 0;
+      lastFrom = null;
+      lastTo = null;
+
+      // Puzzle DB starts before opponent's setup move at solution[0]
+      if (pzSolution.length > 0) {
+        const setupMove = applyUciMove(pzSolution[0]);
+        if (setupMove) pzIndex = 1;
+      }
+
+      pzPlayerColor = pzGame.turn();
+      pzFlipped = pzPlayerColor === "b";
+      ratingBeforePuzzle = puzzleRating;
+      puzzleStartedAt = performance.now();
+      pzBusy = false;
+
+      updateRatingLabels(puzzle.rating);
+      renderBoard();
+      renderMoveList();
+      setStatus(`Find the best move for ${pzPlayerColor === "w" ? "White" : "Black"}.`);
+      analyzeTargetMoveMotifs();
+      runReverseFenSolver();
+    } catch (err) {
+      pzBusy = false;
+      setStatus(`Could not load puzzle: ${err?.message || err}`);
+    }
+  }
+
+  async function onSquareClick(sq) {
+    if (!pzGame || pzLocked || pzBusy || pzGame.turn() !== pzPlayerColor) return;
+
+    if (!selectedSq) {
+      const piece = pzGame.get(sq);
+      if (piece && piece.color === pzPlayerColor) {
+        selectedSq = sq;
+        renderBoard();
+      }
+      return;
+    }
+
+    if (sq === selectedSq) {
+      selectedSq = null;
+      renderBoard();
+      return;
+    }
+
+    const from = selectedSq;
+    const to = sq;
+    selectedSq = null;
+
+    const preFen = pzGame.fen();
+    const moved = pzGame.move({ from, to, promotion: "q" });
+    if (!moved) {
+      const piece = pzGame.get(sq);
+      if (piece && piece.color === pzPlayerColor) selectedSq = sq;
+      renderBoard();
+      return;
+    }
+
+    const playedUci = from + to + (moved.promotion || "");
+    const expectedUci = pzSolution[pzIndex] || "";
+
+    if (playedUci !== expectedUci) {
+      wrongTries++;
+      pzGame.load(preFen);
+      renderBoard();
+      setStatus("Not quite — try again (fewer Elo / slower time reduces your gain).");
+      return;
+    }
+
+    lastFrom = from;
+    lastTo = to;
+    pzIndex++;
+    hintStage = 0;
+    hintFromSq = null;
+    hintToSq = null;
+    reverseMove = null;
+    reverseToken++;
+
+    renderBoard();
+    renderMoveList();
+    await animateGlide(from, to, 170);
+
+    if (pzIndex >= pzSolution.length) {
+      const { delta, elapsedSecs } = finishPuzzle("solved");
+      setStatus(`Solved in ${elapsedSecs.toFixed(1)}s (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+      setTimeout(() => {
+        if (pzLocked) loadPuzzleForCurrentRating();
+      }, 800);
+      return;
+    }
+
+    pzBusy = true;
+    setInsights("—", "—");
+    await new Promise((r) => setTimeout(r, 350));
+
+    const replyUci = pzSolution[pzIndex];
+    const replyMove = applyUciMove(replyUci);
+    pzIndex++;
+    renderBoard();
+    renderMoveList();
+    if (replyMove) {
+      await animateGlide(replyMove.from, replyMove.to, 170);
+    }
+
+    pzBusy = false;
+
+    if (pzIndex >= pzSolution.length) {
+      const { delta, elapsedSecs } = finishPuzzle("solved");
+      setStatus(`Solved in ${elapsedSecs.toFixed(1)}s (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+      setTimeout(() => {
+        if (pzLocked) loadPuzzleForCurrentRating();
+      }, 800);
+      return;
+    }
+
+    setStatus(`Find the best move for ${pzPlayerColor === "w" ? "White" : "Black"}.`);
+    analyzeTargetMoveMotifs();
+  }
+
+  function handleHintClick() {
+    if (!pzGame || pzLocked || pzBusy || pzGame.turn() !== pzPlayerColor) return;
+    const uci = pzSolution[pzIndex];
+    if (!uci || uci.length < 4) return;
+
+    const from = uci.slice(0, 2);
+    const to = uci.slice(2, 4);
+
+    if (hintStage === 0) {
+      hintsUsed++;
+      hintFromSq = from;
+      hintToSq = null;
+      hintStage = 1;
+      selectedSq = null;
+      setStatus(`Hint 1: piece on ${from.toUpperCase()} — click Hint again for the target square.`);
+    } else if (hintStage === 1) {
+      hintsUsed++;
+      hintFromSq = from;
+      hintToSq = to;
+      hintStage = 2;
+      setStatus(`Hint 2: ${from.toUpperCase()} → ${to.toUpperCase()}`);
+    }
+
+    renderBoard();
+  }
+
+  async function handleGiveUpClick() {
+    if (!pzGame || pzLocked) return;
+    pzBusy = true;
+
+    const remainingSan = [];
+    while (pzIndex < pzSolution.length) {
+      const uci = pzSolution[pzIndex++];
+      const mv = applyUciMove(uci);
+      if (mv) {
+        remainingSan.push(mv.san);
+        renderBoard();
+        renderMoveList();
+        await animateGlide(mv.from, mv.to, 150);
+      }
+    }
+
+    pzBusy = false;
+    const { delta } = finishPuzzle("gave-up");
+    setStatus(`Solution: ${remainingSan.join(" ")} (${delta >= 0 ? "+" : ""}${delta} Elo → ${puzzleRating})`);
+  }
+
+  document.getElementById("pz-hint-btn")?.addEventListener("click", handleHintClick);
+  document.getElementById("pz-giveup-btn")?.addEventListener("click", handleGiveUpClick);
+
+  renderHistory();
+  updateRatingLabels(null);
+  loadPuzzleForCurrentRating();
+})();
