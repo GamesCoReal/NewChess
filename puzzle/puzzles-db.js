@@ -73,7 +73,7 @@ async function getPuzzleDbRecord(filename) {
 
 async function getLegacyCachedPuzzleDbResponse(filename) {
   if (!("caches" in window)) return null;
-  const url = new URL(`./data/${filename}`, document.baseURI).href;
+  const url = new URL(`${filename}`, document.baseURI).href;
   return await caches.match(url, { ignoreSearch: true });
 }
 
@@ -119,7 +119,7 @@ async function storePuzzleDbBuffer(filename, buffer, { manual = false } = {}) {
 
 async function deleteLegacyPuzzleDbCache(filename) {
   if (!("caches" in window)) return;
-  const url = new URL(`./data/${filename}`, document.baseURI).href;
+  const url = new URL(`${filename}`, document.baseURI).href;
   const cacheNames = await caches.keys();
   await Promise.all(cacheNames.map(async (name) => {
     const cache = await caches.open(name);
@@ -156,7 +156,7 @@ async function deletePuzzleDbRecord(filename) {
 }
 
 async function fetchPuzzleDbFromNetwork(filename) {
-  const response = await fetch(`./data/${filename}`);
+  const response = await fetch(`${filename}`);
   if (response.status !== 200) {
     throw new Error(`Failed to fetch ${filename}: HTTP ${response.status}`);
   }
