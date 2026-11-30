@@ -24,7 +24,7 @@
       ranges.push({
         min,
         max,
-        file: `puzzles_${pad4(min)}_${pad4(max)}.db`
+        file: `elo_${pad4(min)}_${pad4(max)}.db`
       });
     }
     return ranges;

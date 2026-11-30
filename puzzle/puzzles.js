@@ -138,7 +138,7 @@
     if (pzRatingEl && puzzleElo !== null) pzRatingEl.textContent = String(puzzleElo);
     if (dbBadgeEl && typeof window.PuzzleDB?.getBucketForRating === "function") {
       const bucket = window.PuzzleDB.getBucketForRating(puzzleRating);
-      dbBadgeEl.textContent = bucket ? bucket.file.replace(/^puzzles_/, "").replace(/\.(db|sqlite)$/, "") : "DB";
+      dbBadgeEl.textContent = bucket ? bucket.file.replace(/^elo_/, "").replace(/\.(db|sqlite)$/, "") : "DB";
     }
   }
 
