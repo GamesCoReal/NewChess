@@ -625,7 +625,7 @@
       updateSideIndicator();
       renderBoard();
       renderMoveList();
-      setStatus(`Me (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
+      setStatus(` `);
       analyzeTargetMoveMotifs();
       runReverseFenSolver();
     } catch (err) {
@@ -725,7 +725,7 @@
     }
 
     updateSideIndicator();
-    setStatus(`Me (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
+    setStatus(` `);
     analyzeTargetMoveMotifs();
   }
 
