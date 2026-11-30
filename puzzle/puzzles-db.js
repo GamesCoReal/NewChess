@@ -5,8 +5,8 @@
   const MAX_ELO = 2599;
   const STEP = 100;
   const THRESHOLD_OFFSET = 50; // Switch to next bucket at xx50 (e.g., 350 -> 0400_0499, 450 -> 0500_0599, ...)
-  const DB_DIR = "./elo_brackets/";
-  
+  const DB_DIR = "./elo_bracket/";
+
   let sqlPromise = null;
   let activeDb = null;
   let activeBucket = null; // { min, max, file }
@@ -34,10 +34,10 @@
 
   // At xx50 (e.g., 350, 450, 550... up to 2450), advance to the next 100-point file.
   // For example:
-  // - 300..349 -> puzzles_0300_0399.db
-  // - 350..449 -> puzzles_0400_0499.db
-  // - 450..549 -> puzzles_0500_0599.db
-  // - 2450..2599 -> puzzles_2500_2599.db
+  // - 300..349 -> elo_0300_0399.db
+  // - 350..449 -> elo_0400_0499.db
+  // - 450..549 -> elo_0500_0599.db
+  // - 2450..2599 -> elo_2500_2599.db
   function getBucketForRating(rating) {
     const r = Math.max(MIN_ELO, Math.min(MAX_ELO, Number(rating) || MIN_ELO));
     const shifted = Math.max(MIN_ELO, r + THRESHOLD_OFFSET);
