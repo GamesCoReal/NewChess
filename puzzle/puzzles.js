@@ -1,10 +1,10 @@
 (function () {
   "use strict";
 
-  const RATING_KEY = "chess_puzzle_rating";
-  const MAIA_RATING_KEY = "chess_maia_puzzle_rating";
-  const HISTORY_KEY = "chess_puzzle_history";
-  const RECENT_KEY = "chess_recent_puzzle_fens";
+  const RATING_KEY = "chess_puzzle_rating_300_v1";
+  const MAIA_RATING_KEY = "chess_maia_puzzle_rating_300_v1";
+  const HISTORY_KEY = "chess_puzzle_history_300_v1";
+  const RECENT_KEY = "chess_recent_puzzle_fens_300_v1";
   const PREFS_KEY = "chess_puzzle_prefs";
   const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
@@ -28,8 +28,8 @@
     bp: "♟", bn: "♞", bb: "♝", br: "♜", bq: "♛", bk: "♚"
   };
 
-  let puzzleRating = Math.max(399, parseInt(localStorage.getItem(RATING_KEY) || "399", 10) || 399);
-  let maiaRating = Math.max(399, parseInt(localStorage.getItem(MAIA_RATING_KEY) || String(puzzleRating), 10) || puzzleRating);
+  let puzzleRating = Math.max(300, Math.min(2599, parseInt(localStorage.getItem(RATING_KEY) || "300", 10) || 300));
+  let maiaRating = Math.max(300, Math.min(2599, parseInt(localStorage.getItem(MAIA_RATING_KEY) || String(puzzleRating), 10) || puzzleRating));
   let recentFens = loadJson(RECENT_KEY, []);
   let puzzleHistory = loadJson(HISTORY_KEY, []);
   let prefs = Object.assign({ reverseSolver: true, showMotifs: true }, loadJson(PREFS_KEY, {}));
@@ -38,7 +38,7 @@
   let pzSolution = [];
   let pzIndex = 0;
   let pzPlayerColor = "w";
-  let pzFlipped = false; // True = Black on bottom, False = White on bottom
+  let pzFlipped = false; // Always keep `pzPlayerColor` on bottom
   let pzLocked = false;
   let pzBusy = false;
   let selectedSq = null;
@@ -64,10 +64,6 @@
   const prosEl = document.getElementById("pz-pros");
   const consEl = document.getElementById("pz-cons");
   const sideBoxEl = document.getElementById("pz-side-indicator");
-  const topPlayerEl = document.getElementById("pz-top-player");
-  const bottomPlayerEl = document.getElementById("pz-bottom-player");
-  const topSideTagEl = document.getElementById("pz-top-side-tag");
-  const bottomSideTagEl = document.getElementById("pz-bottom-side-tag");
   const moveListEl = document.getElementById("pz-move-list");
   const historyEl = document.getElementById("pz-history");
   const yourRatingEl = document.getElementById("pz-your-rating");
@@ -140,37 +136,10 @@
     if (yourRatingEl) yourRatingEl.textContent = String(puzzleRating);
     if (maiaRatingEl) maiaRatingEl.textContent = String(maiaRating);
     if (pzRatingEl && puzzleElo !== null) pzRatingEl.textContent = String(puzzleElo);
-    if (dbBadgeEl && window.PuzzleDB?.ranges) {
-      const match = window.PuzzleDB.ranges.find((r) => puzzleRating >= r.min && puzzleRating <= r.max);
-      dbBadgeEl.textContent = match ? match.file.replace(/^puzzles_/, "").replace(/\\.sqlite$/, "") : "DB";
+    if (dbBadgeEl && typeof window.PuzzleDB?.getBucketForRating === "function") {
+      const bucket = window.PuzzleDB.getBucketForRating(puzzleRating);
+      dbBadgeEl.textContent = bucket ? bucket.file.replace(/^puzzles_/, "").replace(/\.(db|sqlite)$/, "") : "DB";
     }
-  }
-
-  function updatePlayerRows() {
-    const oppColor = pzPlayerColor === "w" ? "b" : "w";
-    const bottomColor = pzFlipped ? "b" : "w";
-    const topColor = bottomColor === "w" ? "b" : "w";
-
-    const bottomIsMe = bottomColor === pzPlayerColor;
-    const topIsMe = topColor === pzPlayerColor;
-
-    if (bottomPlayerEl) {
-      bottomPlayerEl.textContent = bottomIsMe
-        ? `You (${puzzleRating})`
-        : `Maia (${maiaRating})`;
-    }
-    if (topPlayerEl) {
-      topPlayerEl.textContent = topIsMe
-        ? `You (${puzzleRating})`
-        : `Maia (${maiaRating})`;
-    }
-    if (bottomSideTagEl) {
-      bottomSideTagEl.textContent = bottomColor === "w" ? "White" : "Black";
-    }
-    if (topSideTagEl) {
-      topSideTagEl.textContent = topColor === "w" ? "White" : "Black";
-    }
-    void oppColor;
   }
 
   function updateSideIndicator() {
@@ -180,7 +149,7 @@
     sideBoxEl.classList.toggle("w", activeTurn === "w");
     sideBoxEl.classList.toggle("b", activeTurn === "b");
     const sideName = activeTurn === "w" ? "White" : "Black";
-    const label = isMe ? `You (${sideName})` : `Maia (${sideName})`;
+    const label = isMe ? `Me (${sideName})` : `Maia (${sideName})`;
     sideBoxEl.title = label;
     sideBoxEl.setAttribute("aria-label", label);
   }
@@ -244,7 +213,7 @@
       for (const m of motifs) {
         if (!m || NEUTRAL_MOTIFS.has(m.id)) continue;
         const label = m.id === "hangs"
-          ? String(m.phrase || m.label || "Hangs").replace(/^Hangs:\\s*/i, "")
+          ? String(m.phrase || m.label || "Hangs").replace(/^Hangs:\s*/i, "")
           : String(m.label || m.id || "").replace(/:.*/, "").trim();
         if (!label) continue;
         if (NEGATIVE_MOTIFS.has(m.id)) cons.push(label);
@@ -381,7 +350,7 @@
 
   function renderBoard() {
     if (!boardEl || !pzGame) return;
-    updatePlayerRows();
+    pzFlipped = pzPlayerColor === "b";
     boardEl.innerHTML = "";
 
     const boardData = pzGame.board();
@@ -558,15 +527,14 @@
     const outcome = classifyOutcome(rawResult, hintsUsed);
     const delta = computeRatingDelta(outcome.tier === "failed");
     ratingBeforePuzzle = puzzleRating;
-    puzzleRating = clamp(puzzleRating + delta, 399, 3000);
+    puzzleRating = clamp(puzzleRating + delta, 300, 2599);
     localStorage.setItem(RATING_KEY, String(puzzleRating));
 
     const oppElo = Number(currentPuzzle?.rating) || maiaRating;
-    maiaRating = clamp(Math.round((maiaRating + oppElo) / 2), 399, 3000);
+    maiaRating = clamp(Math.round((maiaRating + oppElo) / 2), 300, 2599);
     localStorage.setItem(MAIA_RATING_KEY, String(maiaRating));
 
     updateRatingLabels(currentPuzzle?.rating ?? null);
-    updatePlayerRows();
 
     const elapsedSecs = Math.max(0, (performance.now() - puzzleStartedAt) / 1000);
     puzzleHistory.unshift({
@@ -657,7 +625,7 @@
       updateSideIndicator();
       renderBoard();
       renderMoveList();
-      setStatus(`You (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
+      setStatus(`Me (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
       analyzeTargetMoveMotifs();
       runReverseFenSolver();
     } catch (err) {
@@ -757,7 +725,7 @@
     }
 
     updateSideIndicator();
-    setStatus(`You (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
+    setStatus(`Me (${pzPlayerColor === "w" ? "White" : "Black"}) vs Maia — find the best move.`);
     analyzeTargetMoveMotifs();
   }
 
@@ -825,7 +793,7 @@
   }
 
   function saveSettingsModal() {
-    const nextRating = clamp(parseInt(ratingInputEl?.value || String(puzzleRating), 10) || puzzleRating, 399, 3000);
+    const nextRating = clamp(parseInt(ratingInputEl?.value || String(puzzleRating), 10) || puzzleRating, 300, 2599);
     const ratingChanged = nextRating !== puzzleRating;
     puzzleRating = nextRating;
     localStorage.setItem(RATING_KEY, String(puzzleRating));
@@ -836,7 +804,6 @@
     };
     saveJson(PREFS_KEY, prefs);
     updateRatingLabels(currentPuzzle?.rating ?? null);
-    updatePlayerRows();
     closeSettingsModal();
 
     if (ratingChanged) {
@@ -851,17 +818,9 @@
     }
   }
 
-  window.buttonSettings = openSettingsModal;
-  window.buttonChess = function () { window.location.href = "../index.html"; };
-  window.buttonPuzzles = function () { window.location.href = "./index.html"; };
-  window.buttonOpenings = function () { window.location.href = "../openings/index.html"; };
-  window.buttonFlip = function () {
-    pzFlipped = !pzFlipped;
-    renderBoard();
-  };
-
   document.getElementById("pz-hint-btn")?.addEventListener("click", handleHintClick);
   document.getElementById("pz-giveup-btn")?.addEventListener("click", handleGiveUpClick);
+  document.getElementById("pz-settings-btn")?.addEventListener("click", openSettingsModal);
   document.getElementById("pz-settings-close")?.addEventListener("click", closeSettingsModal);
   document.getElementById("pz-settings-backdrop")?.addEventListener("click", closeSettingsModal);
   document.getElementById("pz-save-settings-btn")?.addEventListener("click", saveSettingsModal);
@@ -873,6 +832,5 @@
 
   renderHistory();
   updateRatingLabels(null);
-  updatePlayerRows();
   loadPuzzleForCurrentRating();
 })();
