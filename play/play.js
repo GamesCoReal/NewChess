@@ -512,10 +512,187 @@
     window.location.href = `${app.rootPrefix}openings/`;
   };
 
+
+  const PAST_GAME_CARD_ID = "past-game-card";
+  const PAST_GAME_CSS_ID = "past-game-card-style";
+
+  function ensurePastGameCardStyles() {
+    if (document.getElementById(PAST_GAME_CSS_ID)) return;
+    const style = document.createElement("style");
+    style.id = PAST_GAME_CSS_ID;
+    style.textContent = `
+      #${PAST_GAME_CARD_ID} {
+        margin-top: 8px;
+        padding: 10px 12px;
+        border: 1px solid #353942;
+        border-radius: 10px;
+        background: #1b1d22;
+        color: #eef0f4;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .pgc-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #c9cfd9;
+      }
+      .pgc-badge {
+        font-family: Consolas, "Courier New", monospace;
+        font-size: 11px;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: #272a32;
+        color: #dce2ec;
+      }
+      .pgc-body {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .pgc-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .pgc-matchup {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f3f5f8;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .pgc-meta {
+        font-family: Consolas, "Courier New", monospace;
+        font-size: 11px;
+        color: #9ca3b0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .pgc-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .pgc-btn {
+        min-height: 30px;
+        padding: 0 10px;
+        border: 1px solid #494e59;
+        border-radius: 8px;
+        background: #2d3038;
+        color: #eef0f4;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .pgc-btn:hover {
+        background: #383c46;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function ensurePastGameCard() {
+    ensurePastGameCardStyles();
+    let card = document.getElementById(PAST_GAME_CARD_ID);
+    if (card) return card;
+
+    card = document.createElement("section");
+    card.id = PAST_GAME_CARD_ID;
+    card.setAttribute("aria-label", "Last saved game");
+    card.innerHTML = `
+      <div class="pgc-head">
+        <span>Past Game</span>
+        <span class="pgc-badge" id="pgc-status-badge">None</span>
+      </div>
+      <div class="pgc-body">
+        <div class="pgc-info">
+          <div class="pgc-matchup" id="pgc-matchup">No saved game yet</div>
+          <div class="pgc-meta" id="pgc-meta">Play moves to save automatically</div>
+        </div>
+        <div class="pgc-actions">
+          <button type="button" class="pgc-btn" id="pgc-review-btn" disabled>Review</button>
+        </div>
+      </div>
+    `;
+
+    card.querySelector("#pgc-review-btn")?.addEventListener("click", () => {
+      const latest = readSavedGamesList()[0];
+      if (latest) openReviewPage(latest);
+    });
+
+    const moveBar = document.getElementById("move-bar");
+    const shell = document.querySelector(".app-shell");
+    if (moveBar && moveBar.parentNode) {
+      moveBar.insertAdjacentElement("afterend", card);
+    } else if (shell) {
+      shell.appendChild(card);
+    } else {
+      document.body.appendChild(card);
+    }
+
+    return card;
+  }
+
+  function renderPastGameCard() {
+    const card = ensurePastGameCard();
+    const games = readSavedGamesList();
+    const latest = games[0] || null;
+
+    const badgeEl = card.querySelector("#pgc-status-badge");
+    const matchupEl = card.querySelector("#pgc-matchup");
+    const metaEl = card.querySelector("#pgc-meta");
+    const reviewBtn = card.querySelector("#pgc-review-btn");
+
+    if (!latest) {
+      if (badgeEl) badgeEl.textContent = "0 saved";
+      if (matchupEl) matchupEl.textContent = "No saved game yet";
+      if (metaEl) metaEl.textContent = "Play moves to save automatically";
+      if (reviewBtn) reviewBtn.disabled = true;
+      return;
+    }
+
+    const moveCount = Array.isArray(latest.moves) ? latest.moves.length : 0;
+    const resultLabel = latest.result && latest.result !== "*" ? latest.result : "In progress";
+    const timeLabel = latest.savedAt
+      ? new Date(latest.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "";
+
+    if (badgeEl) badgeEl.textContent = `${games.length} saved`;
+    if (matchupEl) matchupEl.textContent = `${latest.white || "White"} vs ${latest.black || "Black"}`;
+    if (metaEl) {
+      metaEl.textContent = `${moveCount} moves · ${resultLabel}${timeLabel ? ` · ${timeLabel}` : ""}`;
+    }
+    if (reviewBtn) reviewBtn.disabled = !latest.pgn;
+  }
+
+  const origWriteSavedGamesList = writeSavedGamesList;
+  writeSavedGamesList = function (list) {
+    const res = origWriteSavedGamesList(list);
+    renderPastGameCard();
+    return res;
+  };
+
+  window.addEventListener(GAMES_UPDATED_EVENT, renderPastGameCard);
+  window.addEventListener("storage", (e) => {
+    if (!e.key || e.key === SAVED_GAMES_KEY || e.key === LEGACY_SAVED_GAMES_KEY) {
+      renderPastGameCard();
+    }
+  });
+
+  renderPastGameCard();
   app.renderBoard();
   app.renderMoveBar();
   initializeMaiaInBackground().catch(() => {});
   if (app.mode === "chess" && app.game.turn() !== app.playerColor) {
     runMaiaTurn();
   }
-})(window.ChessApp);
