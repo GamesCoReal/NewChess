@@ -25,6 +25,8 @@
     bk: "../assets/visuals/pieces/black_king.png"
   };
 
+  const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+
   let masteredSet = new Set(loadMastery());
   let allLines = [];
   let rootFolder = null;
@@ -33,26 +35,34 @@
 
   let activeLine = null;
   let trainerGame = null;
-  let trainerMoves = []; // Array of verbose move objects { from, to, san, promotion }
+  let trainerMoves = [];
   let trainerPly = 0;
   let trainerFlipped = false;
   let selectedSq = null;
-  let hintStage = 0; // 0: none, 1: highlight `from` square, 2: highlight `to` square + draw arrow
+  let hintStage = 0; // 0: none, 1: from square highlight, 2: to square highlight + arrow
   let hintFromSq = null;
   let hintToSq = null;
+  let motifDetectorFn = null;
 
+  const browserViewEl = document.getElementById("op-browser-view");
   const gridEl = document.getElementById("op-grid");
   const statusEl = document.getElementById("op-status");
+  const bannerEl = document.getElementById("status-banner");
   const breadcrumbEl = document.getElementById("op-breadcrumb");
   const searchInputEl = document.getElementById("op-search-input");
 
   const trainerEl = document.getElementById("op-trainer");
   const boardFrameEl = document.getElementById("op-board-frame");
-  const trainerTitleEl = document.getElementById("op-trainer-title");
-  const trainerMetaEl = document.getElementById("op-trainer-meta");
-  const trainerBoardEl = document.getElementById("op-trainer-board");
-  const trainerStatusEl = document.getElementById("op-trainer-status");
-  const trainerPgnEl = document.getElementById("op-trainer-pgn");
+  const trainerBoardEl = document.getElementById("board");
+  const moveBarEl = document.getElementById("move-bar");
+  const topPlayerEl = document.getElementById("top-player-label");
+  const topClockEl = document.getElementById("top-clock-label");
+  const bottomPlayerEl = document.getElementById("bottom-player-label");
+  const bottomClockEl = document.getElementById("bottom-clock-label");
+  const targetMiniBoardEl = document.getElementById("op-target-mini-board");
+  const targetNameEl = document.getElementById("op-target-name");
+  const targetPgnEl = document.getElementById("op-target-pgn");
+  const motifsListEl = document.getElementById("op-motifs-list");
   const masterBtnEl = document.getElementById("op-master-btn");
 
   const settingsModalEl = document.getElementById("op-settings-modal");
@@ -73,7 +83,7 @@
   }
 
   function lineKey(line) {
-    return `${line.fullName}__${line.pgn}`;
+    return `${line.fullName || line.name}__${line.pgn}`;
   }
 
   function parseTsvText(text) {
@@ -273,27 +283,33 @@
     };
   }
 
-  function renderMiniBoard(fen) {
-    const board = document.createElement("div");
-    board.className = "op-mini-board";
+  function renderMiniBoardInto(container, fen, classPrefix) {
+    if (!container) return;
+    container.replaceChildren();
     const matrix = fenToBoardMatrix(fen);
 
     for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
         const sq = document.createElement("div");
-        sq.className = "op-mini-sq " + (((r + c) % 2 === 0) ? "light" : "dark");
+        sq.className = `${classPrefix}-sq ` + (((r + c) % 2 === 0) ? "light" : "dark");
         const code = matrix[r][c];
         if (code && PIECE_IMAGES[code]) {
           const img = document.createElement("img");
-          img.className = "op-mini-piece";
+          img.className = `${classPrefix}-piece`;
           img.src = PIECE_IMAGES[code];
           img.alt = "";
           img.loading = "lazy";
           sq.appendChild(img);
         }
-        board.appendChild(sq);
+        container.appendChild(sq);
       }
     }
+  }
+
+  function renderMiniBoard(fen) {
+    const board = document.createElement("div");
+    board.className = "op-mini-board";
+    renderMiniBoardInto(board, fen, "op-mini");
     return board;
   }
 
@@ -422,6 +438,9 @@
         (l) => l.name.toLowerCase().includes(q) || l.pgn.toLowerCase().includes(q)
       );
       statusEl.textContent = `${matches.length} matching lines for "${searchQuery.trim()}"`;
+      if (!activeLine && bannerEl) {
+        bannerEl.textContent = `Search: ${matches.length} lines`;
+      }
       for (const line of matches.slice(0, 120)) {
         gridEl.appendChild(createLineCard(line));
       }
@@ -434,16 +453,96 @@
     );
     const lines = activeFolder.lines.slice();
 
-    statusEl.textContent =
+    const summary =
       activeFolder === rootFolder
         ? `${folders.length} opening families · ${allLines.length} lines`
         : `${activeFolder.title} — ${folders.length} sub-folders · ${lines.length} lines`;
+
+    statusEl.textContent = summary;
+    if (!activeLine && bannerEl) {
+      bannerEl.textContent = activeFolder === rootFolder ? "Openings Explorer" : activeFolder.title;
+    }
 
     for (const sub of folders) {
       gridEl.appendChild(createFolderCard(sub));
     }
     for (const ln of lines) {
       gridEl.appendChild(createLineCard(ln));
+    }
+  }
+
+  function detectFallbackMotifs(game, lastMove) {
+    const motifs = [];
+    if (!game) return motifs;
+    if (game.in_check()) motifs.push("Check");
+    if (lastMove && lastMove.captured) {
+      const capVal = PIECE_VALUES[lastMove.captured] || 0;
+      const movVal = PIECE_VALUES[lastMove.piece] || 0;
+      if (capVal >= movVal) motifs.push("Capture");
+      else motifs.push("Trade");
+    }
+    if (lastMove && (lastMove.flags.includes("k") || lastMove.flags.includes("q"))) {
+      motifs.push("Castling");
+    }
+
+    const board = game.board();
+    const centerSqs = ["d4", "e4", "d5", "e5"];
+    let centerOccupants = 0;
+    for (const sq of centerSqs) {
+      const f = sq.charCodeAt(0) - 97;
+      const r = 8 - parseInt(sq[1], 10);
+      if (board[r]?.[f]) centerOccupants++;
+    }
+    if (centerOccupants >= 2) motifs.push("Center Control");
+
+    const allMoves = game.moves({ verbose: true });
+    const byMover = new Map();
+    for (const m of allMoves) {
+      const key = `${m.color}:${m.piece}:${m.from}`;
+      if (!byMover.has(key)) byMover.set(key, []);
+      byMover.get(key).push(m);
+    }
+    for (const [, list] of byMover.entries()) {
+      const highTargets = list.filter((m) => m.captured && (PIECE_VALUES[m.captured] || 0) >= 3);
+      if (highTargets.length >= 2) {
+        motifs.push("Fork");
+        break;
+      }
+    }
+
+    return motifs;
+  }
+
+  function renderMotifs(lastMove) {
+    if (!motifsListEl) return;
+    motifsListEl.replaceChildren();
+
+    let motifs = [];
+    if (typeof motifDetectorFn === "function" && trainerGame) {
+      try {
+        const res = motifDetectorFn(trainerGame.fen(), lastMove ? lastMove.san : "");
+        if (Array.isArray(res)) {
+          motifs = res.map((x) => (typeof x === "string" ? x : x?.motif || x?.name)).filter(Boolean);
+        }
+      } catch {}
+    }
+    if (!motifs.length) {
+      motifs = detectFallbackMotifs(trainerGame, lastMove);
+    }
+
+    if (!motifs.length) {
+      const empty = document.createElement("span");
+      empty.className = "op-motif-empty";
+      empty.textContent = "No tactical motif flagged yet.";
+      motifsListEl.appendChild(empty);
+      return;
+    }
+
+    for (const m of motifs) {
+      const tag = document.createElement("span");
+      tag.className = "op-motif-tag";
+      tag.textContent = m;
+      motifsListEl.appendChild(tag);
     }
   }
 
@@ -536,6 +635,7 @@
     }
 
     renderHintArrow();
+    renderMotifs(lastMove);
   }
 
   function resetHintState() {
@@ -575,7 +675,9 @@
       updateTrainerReadout();
       rebuildTrainerBoard();
     } else {
-      trainerStatusEl.textContent = `Not that move — try again or press Hint (Move ${trainerPly + 1} of ${trainerMoves.length})`;
+      if (bannerEl) {
+        bannerEl.textContent = `Not that move — try again or use Hint (${trainerPly + 1}/${trainerMoves.length})`;
+      }
       rebuildTrainerBoard();
     }
   }
@@ -590,12 +692,12 @@
       hintFromSq = expected.from;
       hintToSq = null;
       selectedSq = null;
-      trainerStatusEl.textContent = `Hint 1: piece on ${expected.from.toUpperCase()} — press Hint again for target square & arrow.`;
+      if (bannerEl) bannerEl.textContent = `Hint 1: Highlighted ${expected.from.toUpperCase()}`;
     } else if (hintStage === 1) {
       hintStage = 2;
       hintFromSq = expected.from;
       hintToSq = expected.to;
-      trainerStatusEl.textContent = `Hint 2: ${expected.from.toUpperCase()} → ${expected.to.toUpperCase()} (${expected.san})`;
+      if (bannerEl) bannerEl.textContent = `Hint 2: ${expected.from.toUpperCase()} → ${expected.to.toUpperCase()} (${expected.san})`;
     }
     rebuildTrainerBoard();
   }
@@ -606,17 +708,28 @@
       const numPrefix = idx % 2 === 0 ? `${Math.floor(idx / 2) + 1}. ` : "";
       return `${numPrefix}${m.san}`;
     });
-    trainerPgnEl.textContent = playedSan.length ? playedSan.join(" ") : "(start position)";
+    if (moveBarEl) {
+      moveBarEl.textContent = playedSan.length ? playedSan.join(" ") : "Start position — play the opening line";
+    }
 
-    if (trainerPly >= trainerMoves.length) {
-      trainerStatusEl.textContent = `Line completed (${trainerMoves.length} moves) · W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
-    } else {
-      trainerStatusEl.textContent = `Move ${trainerPly + 1} of ${trainerMoves.length} · W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
+    if (bottomClockEl) {
+      bottomClockEl.textContent = `${trainerPly}/${trainerMoves.length}`;
+    }
+
+    if (bannerEl) {
+      if (trainerPly >= trainerMoves.length) {
+        bannerEl.textContent = `Completed: ${activeLine.name}`;
+      } else {
+        const turnSide = trainerGame?.turn() === "w" ? "White" : "Black";
+        bannerEl.textContent = `${activeLine.name} — ${turnSide} to move`;
+      }
     }
 
     const done = masteredSet.has(lineKey(activeLine));
-    masterBtnEl.textContent = done ? "Mastered ✓" : "Mark Mastered";
-    masterBtnEl.classList.toggle("active", done);
+    if (masterBtnEl) {
+      masterBtnEl.textContent = done ? "Mastered ✓" : "Mark Mastered";
+      masterBtnEl.classList.toggle("active", done);
+    }
   }
 
   function syncTrainerStep(targetPly) {
@@ -651,23 +764,46 @@
     activeLine = line;
     trainerMoves = extractVerboseMoves(line.pgn);
     trainerFlipped = false;
-    trainerTitleEl.textContent = line.name;
-    trainerMetaEl.textContent = `Games: ${line.players.toLocaleString()} · Win ${line.win}% · Draw ${line.draw}% · Loss ${line.loss}%`;
-    trainerEl.hidden = false;
+
+    if (browserViewEl) browserViewEl.hidden = true;
+    if (trainerEl) trainerEl.hidden = false;
+
+    if (topPlayerEl) topPlayerEl.textContent = line.name;
+    if (topClockEl) topClockEl.textContent = `W ${line.win}% / D ${line.draw}% / L ${line.loss}%`;
+    if (bottomPlayerEl) bottomPlayerEl.textContent = "You (Line Drill)";
+
+    if (targetNameEl) targetNameEl.textContent = line.displayTitle || line.name;
+    if (targetPgnEl) targetPgnEl.textContent = line.pgn;
+    renderMiniBoardInto(targetMiniBoardEl, line.fen, "op-mini");
+
     syncUrlWithOpening(line);
     syncTrainerStep(0);
-    trainerEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   function closeTrainer() {
     activeLine = null;
     selectedSq = null;
     resetHintState();
-    trainerEl.hidden = true;
+    if (trainerEl) trainerEl.hidden = true;
+    if (browserViewEl) browserViewEl.hidden = false;
     syncUrlWithOpening(null);
+    renderView();
+  }
+
+  async function tryLoadMotifModule() {
+    try {
+      const mod = await import("../engines/motifs/motif-detector.mjs");
+      motifDetectorFn =
+        mod.detectMotifs ||
+        mod.findMotifs ||
+        mod.analyzeMotifs ||
+        (typeof mod.default === "function" ? mod.default : null);
+    } catch {}
   }
 
   async function init() {
+    await tryLoadMotifModule();
+
     searchInputEl?.addEventListener("input", () => {
       searchQuery = searchInputEl.value || "";
       renderView();
@@ -678,9 +814,9 @@
       rebuildTrainerBoard();
     });
     document.getElementById("op-hint-btn")?.addEventListener("click", handleHintClick);
-    document.getElementById("op-reset-line-btn")?.addEventListener("click", () => syncTrainerStep(0));
-    document.getElementById("op-show-line-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length));
-    document.getElementById("op-close-trainer-btn")?.addEventListener("click", closeTrainer);
+    document.getElementById("op-restart-btn")?.addEventListener("click", () => syncTrainerStep(0));
+    document.getElementById("op-complete-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length));
+    document.getElementById("op-back-btn")?.addEventListener("click", closeTrainer);
 
     masterBtnEl?.addEventListener("click", () => {
       if (!activeLine) return;
