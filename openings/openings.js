@@ -104,16 +104,15 @@
 
   function parseTsvText(text) {
     const rows = [];
-    const lines = text.split(/\\r?\\n/);
+    const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
       if (!raw || !raw.trim()) continue;
-      const cols = raw.split("\\t");
+      const cols = raw.split("\t");
       if (i === 0 && cols[0]?.trim().toLowerCase() === "eco" && cols[1]?.trim().toLowerCase() === "name") {
         continue;
       }
       // Columns: eco | name | pgn | playercount | win | draw | loss
-      // Intentionally ignore cols[0] (eco)
       const name = (cols[1] || "").trim();
       const pgn = (cols[2] || "").trim();
       if (!name || !pgn) continue;
