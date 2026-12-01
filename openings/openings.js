@@ -607,9 +607,7 @@
     }
 
     const { pros, cons } = evaluateNextMoveMotifs(trainerGame, nextMove);
-    nextProsEl.textContent = pros.length
-      ? `${pros.join(", ")} (${nextMove.san})`
-      : `None identified (${nextMove.san})`;
+    nextProsEl.textContent = pros.length ? pros.join(", ") : "None identified";
     nextConsEl.textContent = cons.length ? cons.join(", ") : "None identified";
   }
 
