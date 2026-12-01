@@ -56,15 +56,26 @@ body{padding:env(safe-area-inset-top) env(safe-area-inset-right) calc(28px + env
 .op-trainer-meta{font-size:12px;color:#a8aeb9;margin-top:2px}
 .op-trainer-actions{display:flex;gap:8px}
 
-.op-trainer-body{display:grid;grid-template-columns:280px 1fr;gap:14px;align-items:start}
-@media (max-width:620px){.op-trainer-body{grid-template-columns:1fr}}
+.op-trainer-body{display:grid;grid-template-columns:300px 1fr;gap:14px;align-items:start}
+@media (max-width:640px){.op-trainer-body{grid-template-columns:1fr}}
 
-.op-trainer-board{display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);width:100%;max-width:280px;aspect-ratio:1/1;border:2px solid #4a4f59;border-radius:6px;overflow:hidden}
-.op-sq{display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none}
+.op-board-stage{width:100%;max-width:300px}
+.op-board-frame{position:relative;width:100%;aspect-ratio:1/1;border:2px solid #4a4f59;border-radius:6px;overflow:hidden;background:#25272c}
+.op-trainer-board{display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);width:100%;height:100%}
+.op-sq{position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none}
 .op-sq.light{background:#ebd4b0}
 .op-sq.dark{background:#ad825e}
+.op-sq.selected{outline:3px solid #d6b35a;outline-offset:-3px;z-index:2}
 .op-sq.last{box-shadow:inset 0 0 0 999px rgba(214,179,90,.35)}
-.op-piece{width:84%;height:84%;object-fit:contain;pointer-events:none}
+.op-sq.hint-from{box-shadow:inset 0 0 0 999px rgba(255,212,59,.55);outline:3px solid #ffd43b;outline-offset:-3px;z-index:2}
+.op-sq.hint-to{box-shadow:inset 0 0 0 999px rgba(64,158,255,.35);outline:2px dashed #5aa9ff;outline-offset:-3px;z-index:2}
+.op-piece{width:84%;height:84%;object-fit:contain;pointer-events:none;position:relative;z-index:3}
+.op-hint-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:7}
+
+.op-pz-controls{display:flex;gap:8px;margin-top:10px}
+.op-pz-btn{flex:1 1 0;min-height:42px;border:1px solid #444852;border-radius:10px;background:#2a2c31;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+.op-pz-btn:active{background:#383b42}
+.op-pz-btn.primary{background:#d6b35a;border-color:#d6b35a;color:#18191c;font-weight:700}
 
 .op-trainer-panel{display:flex;flex-direction:column;gap:10px}
 .op-trainer-status{font-size:13px;color:#dce0e8}

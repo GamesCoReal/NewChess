@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
   <title>Openings — NewChess</title>
   <link rel="stylesheet" href="../src/base.css">
-  <link rel="stylesheet" href="./openings.css?v=1">
+  <link rel="stylesheet" href="./openings.css?v=2">
 </head>
 <body>
   <main class="op-wrap">
@@ -49,16 +49,23 @@
       </div>
 
       <div class="op-trainer-body">
-        <div id="op-trainer-board" class="op-trainer-board" role="grid" aria-label="Opening board"></div>
+        <div class="op-board-stage">
+          <div class="op-board-frame" id="op-board-frame">
+            <div id="op-trainer-board" class="op-trainer-board" role="grid" aria-label="Opening board"></div>
+          </div>
+
+          <div class="op-pz-controls">
+            <button type="button" id="op-flip-btn" class="op-pz-btn">Flip</button>
+            <button type="button" id="op-hint-btn" class="op-pz-btn primary">Hint</button>
+          </div>
+        </div>
+
         <div class="op-trainer-panel">
           <div id="op-trainer-status" class="op-trainer-status"></div>
           <div id="op-trainer-pgn" class="op-trainer-pgn"></div>
           <div class="op-step-controls">
-            <button type="button" id="op-step-start-btn" class="op-btn">|&lt;</button>
-            <button type="button" id="op-step-prev-btn" class="op-btn">Prev</button>
-            <button type="button" id="op-step-next-btn" class="op-btn">Next</button>
-            <button type="button" id="op-step-end-btn" class="op-btn">&gt;|</button>
-            <button type="button" id="op-flip-btn" class="op-btn">Flip</button>
+            <button type="button" id="op-reset-line-btn" class="op-btn">Restart Line</button>
+            <button type="button" id="op-show-line-btn" class="op-btn">Show Full Line</button>
           </div>
         </div>
       </div>
@@ -85,6 +92,6 @@
   </div>
 
   <script src="../src/chess.min.js" defer></script>
-  <script src="./openings.js?v=1" defer></script>
+  <script src="./openings.js?v=2" defer></script>
 </body>
 </html>

@@ -28,14 +28,18 @@
   let masteredSet = new Set(loadMastery());
   let allLines = [];
   let rootFolder = null;
-  let currentPath = []; // Replaces grid with sub-folders & lines at each level
+  let currentPath = [];
   let searchQuery = "";
 
   let activeLine = null;
   let trainerGame = null;
-  let trainerMoves = [];
+  let trainerMoves = []; // Array of verbose move objects { from, to, san, promotion }
   let trainerPly = 0;
   let trainerFlipped = false;
+  let selectedSq = null;
+  let hintStage = 0; // 0: none, 1: highlight `from` square, 2: highlight `to` square + draw arrow
+  let hintFromSq = null;
+  let hintToSq = null;
 
   const gridEl = document.getElementById("op-grid");
   const statusEl = document.getElementById("op-status");
@@ -43,6 +47,7 @@
   const searchInputEl = document.getElementById("op-search-input");
 
   const trainerEl = document.getElementById("op-trainer");
+  const boardFrameEl = document.getElementById("op-board-frame");
   const trainerTitleEl = document.getElementById("op-trainer-title");
   const trainerMetaEl = document.getElementById("op-trainer-meta");
   const trainerBoardEl = document.getElementById("op-trainer-board");
@@ -105,31 +110,33 @@
     return rows;
   }
 
-  function extractSanMoves(pgn) {
-    if (typeof window.Chess === "function") {
-      const g = new window.Chess();
-      const loaded = g.load_pgn(pgn, { sloppy: true });
-      if (loaded) {
-        return g.history();
-      }
-    }
-    return pgn
+  function extractVerboseMoves(pgn) {
+    if (typeof window.Chess !== "function") return [];
+    const g = new window.Chess();
+    const tokens = pgn
       .replace(/\{[^}]*\}/g, " ")
       .replace(/\d+\.+\s*/g, " ")
       .replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/g, " ")
       .trim()
       .split(/\s+/)
       .filter(Boolean);
+
+    const verboseList = [];
+    for (const tok of tokens) {
+      const mv = g.move(tok, { sloppy: true });
+      if (!mv) break;
+      verboseList.push(mv);
+    }
+    return verboseList;
   }
 
   function pgnToFen(pgn) {
     const fallback = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     if (typeof window.Chess !== "function") return fallback;
     const g = new window.Chess();
-    const moves = extractSanMoves(pgn);
+    const moves = extractVerboseMoves(pgn);
     for (const m of moves) {
-      const ok = g.move(m, { sloppy: true });
-      if (!ok) break;
+      g.move({ from: m.from, to: m.to, promotion: m.promotion || "q" });
     }
     return g.fen();
   }
@@ -440,6 +447,55 @@
     }
   }
 
+  function sqToCenterPct(sq) {
+    const file = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10);
+    const col = trainerFlipped ? 7 - file : file;
+    const row = trainerFlipped ? rank - 1 : 8 - rank;
+    return { x: (col + 0.5) * 12.5, y: (row + 0.5) * 12.5 };
+  }
+
+  function renderHintArrow() {
+    boardFrameEl?.querySelectorAll(".op-hint-overlay").forEach((n) => n.remove());
+    if (hintStage < 2 || !hintFromSq || !hintToSq || !boardFrameEl) return;
+
+    const p1 = sqToCenterPct(hintFromSq);
+    const p2 = sqToCenterPct(hintToSq);
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "op-hint-overlay");
+    svg.setAttribute("viewBox", "0 0 100 100");
+
+    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+    const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+    marker.setAttribute("id", "op-hint-arrow");
+    marker.setAttribute("markerWidth", "4.5");
+    marker.setAttribute("markerHeight", "4.5");
+    marker.setAttribute("refX", "3.4");
+    marker.setAttribute("refY", "2.25");
+    marker.setAttribute("orient", "auto");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+    poly.setAttribute("points", "0 0, 4.5 2.25, 0 4.5");
+    poly.setAttribute("fill", "#ffd43b");
+    marker.appendChild(poly);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", String(p1.x));
+    line.setAttribute("y1", String(p1.y));
+    line.setAttribute("x2", String(p2.x));
+    line.setAttribute("y2", String(p2.y));
+    line.setAttribute("stroke", "#ffd43b");
+    line.setAttribute("stroke-width", "1.7");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("opacity", "0.95");
+    line.setAttribute("marker-end", "url(#op-hint-arrow)");
+    svg.appendChild(line);
+
+    boardFrameEl.appendChild(svg);
+  }
+
   function rebuildTrainerBoard() {
     if (!trainerBoardEl || !trainerGame) return;
     trainerBoardEl.innerHTML = "";
@@ -455,9 +511,13 @@
         const sqName = "abcdefgh"[f] + r;
         const cell = document.createElement("div");
         cell.className = "op-sq " + (((r + f) % 2 === 0) ? "light" : "dark");
+        if (sqName === selectedSq) cell.classList.add("selected");
         if (lastMove && (lastMove.from === sqName || lastMove.to === sqName)) {
           cell.classList.add("last");
         }
+        if (hintStage >= 1 && sqName === hintFromSq) cell.classList.add("hint-from");
+        if (hintStage >= 2 && sqName === hintToSq) cell.classList.add("hint-to");
+
         const piece = board[8 - r][f];
         if (piece) {
           const code = piece.color + piece.type;
@@ -469,41 +529,142 @@
             cell.appendChild(img);
           }
         }
+
+        cell.addEventListener("click", () => handleTrainerSquareClick(sqName));
         trainerBoardEl.appendChild(cell);
       }
     }
+
+    renderHintArrow();
   }
 
-  function syncTrainerStep(targetPly) {
-    if (!activeLine || typeof window.Chess !== "function") return;
-    trainerPly = Math.max(0, Math.min(trainerMoves.length, targetPly));
-    trainerGame = new window.Chess();
-    for (let i = 0; i < trainerPly; i++) {
-      trainerGame.move(trainerMoves[i], { sloppy: true });
+  function resetHintState() {
+    hintStage = 0;
+    hintFromSq = null;
+    hintToSq = null;
+  }
+
+  function handleTrainerSquareClick(sqName) {
+    if (!trainerGame || trainerPly >= trainerMoves.length) return;
+    const expected = trainerMoves[trainerPly];
+    if (!expected) return;
+
+    if (!selectedSq) {
+      const piece = trainerGame.get(sqName);
+      if (piece && piece.color === trainerGame.turn()) {
+        selectedSq = sqName;
+        rebuildTrainerBoard();
+      }
+      return;
+    }
+
+    if (sqName === selectedSq) {
+      selectedSq = null;
+      rebuildTrainerBoard();
+      return;
+    }
+
+    const from = selectedSq;
+    const to = sqName;
+    selectedSq = null;
+
+    if (from === expected.from && to === expected.to) {
+      trainerGame.move({ from: expected.from, to: expected.to, promotion: expected.promotion || "q" });
+      trainerPly++;
+      resetHintState();
+      updateTrainerReadout();
+      rebuildTrainerBoard();
+    } else {
+      trainerStatusEl.textContent = `Not that move — try again or press Hint (Move ${trainerPly + 1} of ${trainerMoves.length})`;
+      rebuildTrainerBoard();
+    }
+  }
+
+  function handleHintClick() {
+    if (!trainerGame || trainerPly >= trainerMoves.length) return;
+    const expected = trainerMoves[trainerPly];
+    if (!expected) return;
+
+    if (hintStage === 0) {
+      hintStage = 1;
+      hintFromSq = expected.from;
+      hintToSq = null;
+      selectedSq = null;
+      trainerStatusEl.textContent = `Hint 1: piece on ${expected.from.toUpperCase()} — press Hint again for target square & arrow.`;
+    } else if (hintStage === 1) {
+      hintStage = 2;
+      hintFromSq = expected.from;
+      hintToSq = expected.to;
+      trainerStatusEl.textContent = `Hint 2: ${expected.from.toUpperCase()} → ${expected.to.toUpperCase()} (${expected.san})`;
     }
     rebuildTrainerBoard();
-    trainerStatusEl.textContent = `Move ${trainerPly} of ${trainerMoves.length} · W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
-    trainerPgnEl.textContent = activeLine.pgn;
+  }
+
+  function updateTrainerReadout() {
+    if (!activeLine) return;
+    const playedSan = trainerMoves.slice(0, trainerPly).map((m, idx) => {
+      const numPrefix = idx % 2 === 0 ? `${Math.floor(idx / 2) + 1}. ` : "";
+      return `${numPrefix}${m.san}`;
+    });
+    trainerPgnEl.textContent = playedSan.length ? playedSan.join(" ") : "(start position)";
+
+    if (trainerPly >= trainerMoves.length) {
+      trainerStatusEl.textContent = `Line completed (${trainerMoves.length} moves) · W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
+    } else {
+      trainerStatusEl.textContent = `Move ${trainerPly + 1} of ${trainerMoves.length} · W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
+    }
 
     const done = masteredSet.has(lineKey(activeLine));
     masterBtnEl.textContent = done ? "Mastered ✓" : "Mark Mastered";
     masterBtnEl.classList.toggle("active", done);
   }
 
+  function syncTrainerStep(targetPly) {
+    if (!activeLine || typeof window.Chess !== "function") return;
+    trainerPly = Math.max(0, Math.min(trainerMoves.length, targetPly));
+    selectedSq = null;
+    resetHintState();
+    trainerGame = new window.Chess();
+    for (let i = 0; i < trainerPly; i++) {
+      const m = trainerMoves[i];
+      trainerGame.move({ from: m.from, to: m.to, promotion: m.promotion || "q" });
+    }
+    updateTrainerReadout();
+    rebuildTrainerBoard();
+  }
+
+  function syncUrlWithOpening(line) {
+    try {
+      const url = new URL(window.location.href);
+      if (line) {
+        url.searchParams.set("opening", line.name);
+        url.searchParams.set("pgn", line.pgn);
+      } else {
+        url.searchParams.delete("opening");
+        url.searchParams.delete("pgn");
+      }
+      window.history.replaceState({}, "", url.toString());
+    } catch {}
+  }
+
   function openTrainer(line) {
     activeLine = line;
-    trainerMoves = extractSanMoves(line.pgn);
+    trainerMoves = extractVerboseMoves(line.pgn);
     trainerFlipped = false;
     trainerTitleEl.textContent = line.name;
     trainerMetaEl.textContent = `Games: ${line.players.toLocaleString()} · Win ${line.win}% · Draw ${line.draw}% · Loss ${line.loss}%`;
     trainerEl.hidden = false;
-    syncTrainerStep(trainerMoves.length);
+    syncUrlWithOpening(line);
+    syncTrainerStep(0);
     trainerEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   function closeTrainer() {
     activeLine = null;
+    selectedSq = null;
+    resetHintState();
     trainerEl.hidden = true;
+    syncUrlWithOpening(null);
   }
 
   async function init() {
@@ -512,14 +673,13 @@
       renderView();
     });
 
-    document.getElementById("op-step-start-btn")?.addEventListener("click", () => syncTrainerStep(0));
-    document.getElementById("op-step-prev-btn")?.addEventListener("click", () => syncTrainerStep(trainerPly - 1));
-    document.getElementById("op-step-next-btn")?.addEventListener("click", () => syncTrainerStep(trainerPly + 1));
-    document.getElementById("op-step-end-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length));
     document.getElementById("op-flip-btn")?.addEventListener("click", () => {
       trainerFlipped = !trainerFlipped;
       rebuildTrainerBoard();
     });
+    document.getElementById("op-hint-btn")?.addEventListener("click", handleHintClick);
+    document.getElementById("op-reset-line-btn")?.addEventListener("click", () => syncTrainerStep(0));
+    document.getElementById("op-show-line-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length));
     document.getElementById("op-close-trainer-btn")?.addEventListener("click", closeTrainer);
 
     masterBtnEl?.addEventListener("click", () => {
@@ -528,7 +688,7 @@
       if (masteredSet.has(key)) masteredSet.delete(key);
       else masteredSet.add(key);
       saveMastery();
-      syncTrainerStep(trainerPly);
+      updateTrainerReadout();
       renderView();
     });
 
@@ -547,7 +707,7 @@
       masteredSet.clear();
       saveMastery();
       renderView();
-      if (activeLine) syncTrainerStep(trainerPly);
+      if (activeLine) updateTrainerReadout();
     });
 
     const loaded = [];
@@ -563,6 +723,30 @@
     allLines = loaded;
     rootFolder = buildTree(allLines);
     renderView();
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qOpening = params.get("opening");
+      const qPgn = params.get("pgn");
+      if (qOpening || qPgn) {
+        const match = allLines.find(
+          (l) => (qOpening && l.name === qOpening) || (qPgn && l.pgn === qPgn)
+        );
+        if (match) {
+          openTrainer(match);
+        } else if (qPgn) {
+          openTrainer({
+            name: qOpening || "Custom Line",
+            pgn: qPgn,
+            players: 1,
+            win: 0,
+            draw: 0,
+            loss: 0,
+            fen: pgnToFen(qPgn)
+          });
+        }
+      }
+    } catch {}
   }
 
   init();
