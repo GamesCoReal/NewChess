@@ -1,32 +1,90 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Openings</title>
-  <link rel="stylesheet" href="../style.css" />
-  <link rel="stylesheet" href="../src/base.css" />
-  <link rel="stylesheet" href="./openings.css" />
-  <link rel="stylesheet" href="../review/review.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Openings — NewChess</title>
+  <link rel="stylesheet" href="../src/base.css">
+  <link rel="stylesheet" href="./openings.css?v=1">
 </head>
-<body data-mode="openings" data-root="../">
-  <div class="top-nav">
-    <button type="button" class="btn btn-pill" onclick="buttonChess()">Play</button>
-    <button type="button" class="btn btn-pill" onclick="buttonPuzzles()">Puzzles</button>
-    <button type="button" class="btn btn-pill" onclick="buttonOpenings()">Openings</button>
-    <button type="button" class="btn btn-pill" onclick="buttonSettings()">Settings</button>
-    <button type="button" class="btn btn-pill" onclick="buttonResign()">Resign</button>
-    <button type="button" class="btn btn-pill" onclick="buttonDraw()">Draw</button>
-    <button type="button" class="btn btn-pill" onclick="buttonFlip()">Flip</button>
+<body>
+  <main class="op-wrap">
+    <div id="op-offline-banner" class="op-offline-banner">App files ready for offline use</div>
+
+    <nav class="op-nav" aria-label="Primary navigation">
+      <button type="button" id="op-settings-btn" class="op-nav-btn">Settings</button>
+      <div class="op-nav-row">
+        <a href="../play/index.html" class="op-nav-btn">Chess</a>
+        <a href="../puzzle/index.html" class="op-nav-btn">Puzzle</a>
+        <a href="./index.html" class="op-nav-btn active" aria-current="page">Openings</a>
+      </div>
+    </nav>
+
+    <div class="op-search-wrap">
+      <input
+        type="search"
+        id="op-search-input"
+        class="op-search-input"
+        placeholder="Search openings, variations, or moves..."
+        autocomplete="off"
+        spellcheck="false"
+      >
+    </div>
+
+    <div id="op-breadcrumb" class="op-breadcrumb" hidden></div>
+    <div id="op-status" class="op-status" aria-live="polite">Loading opening lines...</div>
+
+    <section id="op-grid" class="op-grid" aria-label="Openings grid"></section>
+
+    <section id="op-trainer" class="op-trainer" hidden aria-label="Opening practice board">
+      <div class="op-trainer-head">
+        <div>
+          <h2 id="op-trainer-title" class="op-trainer-title"></h2>
+          <div id="op-trainer-meta" class="op-trainer-meta"></div>
+        </div>
+        <div class="op-trainer-actions">
+          <button type="button" id="op-master-btn" class="op-btn">Mark Mastered</button>
+          <button type="button" id="op-close-trainer-btn" class="op-btn">Back</button>
+        </div>
+      </div>
+
+      <div class="op-trainer-body">
+        <div id="op-trainer-board" class="op-trainer-board" role="grid" aria-label="Opening board"></div>
+        <div class="op-trainer-panel">
+          <div id="op-trainer-status" class="op-trainer-status"></div>
+          <div id="op-trainer-pgn" class="op-trainer-pgn"></div>
+          <div class="op-step-controls">
+            <button type="button" id="op-step-start-btn" class="op-btn">|&lt;</button>
+            <button type="button" id="op-step-prev-btn" class="op-btn">Prev</button>
+            <button type="button" id="op-step-next-btn" class="op-btn">Next</button>
+            <button type="button" id="op-step-end-btn" class="op-btn">&gt;|</button>
+            <button type="button" id="op-flip-btn" class="op-btn">Flip</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="op-settings-modal" class="op-modal" hidden aria-hidden="true">
+    <div id="op-settings-backdrop" class="op-modal-backdrop"></div>
+    <div class="op-modal-card" role="dialog" aria-modal="true" aria-labelledby="op-settings-title">
+      <div class="op-modal-head">
+        <h2 id="op-settings-title">Openings Settings</h2>
+        <button type="button" id="op-settings-close" class="op-icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="op-modal-body">
+        <p class="op-modal-note">
+          Browse openings by family and variation sub-folders. Mastery progress is stored locally in your browser.
+        </p>
+      </div>
+      <div class="op-modal-foot">
+        <button type="button" id="op-reset-mastery-btn" class="op-danger-btn">Reset Mastery</button>
+        <button type="button" id="op-settings-save" class="op-save-btn">Done</button>
+      </div>
+    </div>
   </div>
 
-  <div id="board" class="board"></div>
-  <div class="move-bar" id="move-bar"></div>
-  <div class="cards-row" id="cards-row"></div>
-
-  <script src="../chess.min.js"></script>
-  <script src="../src/state.js"></script>
-  <script src="../review/review.js"></script>
-  <script src="./openings.js"></script>
+  <script src="../src/chess.min.js" defer></script>
+  <script src="./openings.js?v=1" defer></script>
 </body>
 </html>

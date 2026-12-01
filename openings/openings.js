@@ -1,355 +1,569 @@
-(function (app) {
-  const MASTERED_KEY = "chess_openings_mastered";
+(function () {
+  "use strict";
 
-  const RAW_OPENINGS_TSV = `eco\tname\tpgn\tplayercount\twin\tdraw\tloss
-A00\tAmar Opening: Paris Gambit\t1. Nh3 d5 2. g3 e5 3. f4\t20227\t46.7\t3.7\t49.6
-A00\tAmar Opening: Paris Gambit, Gent Gambit\t1. Nh3 d5 2. g3 e5 3. f4 Bxh3 4. Bxh3 exf4 5. O-O fxg3 6. hxg3\t309\t45.31\t7.44\t47.25
-A00\tAmsterdam Attack\t1. e3 e5 2. c4 d6 3. Nc3 Nc6 4. b3 Nf6\t5820\t50.4\t3.28\t46.32
-A00\tAnderssen's Opening: Polish Gambit\t1. a3 a5 2. b4\t13773\t48.62\t6.91\t44.46
-A00\tBarnes Opening: Fool's Mate\t1. f3 e5 2. g4 Qh4#\t48440\t0.0\t0.0\t100.0
-A00\tBarnes Opening: Gedult Gambit\t1. f3 d5 2. e4 g6 3. d4 dxe4 4. c3\t373\t49.87\t1.61\t48.53
-A00\tBarnes Opening: Gedult Gambit\t1. f3 f5 2. e4 fxe4 3. Nc3\t1346\t50.15\t2.45\t47.4
-A00\tBarnes Opening: Hammerschlag\t1. f3 e5 2. Kf2\t417545\t47.37\t3.44\t49.19
-A00\tClemenz Opening: Spike Lee Gambit\t1. h3 h5 2. g4\t7690\t39.3\t10.57\t50.13
-A00\tCreepy Crawly Formation: Classical Defense\t1. h3 d5 2. a3 e5\t263123\t46.42\t3.59\t49.99
-A00\tFormation: Hippopotamus Attack\t1. a3 e5 2. b3 d5 3. c3 Nf6 4. d3 Nc6 5. e3 Bd6 6. f3 O-O 7. g3\t3210\t37.76\t2.71\t59.53
-A00\tFormation: Shy Attack\t1. a3 e5 2. g3 d5 3. Bg2 Nf6 4. d3 Nc6 5. Nd2 Bd6 6. e3 O-O 7. h3\t58\t46.55\t6.9\t46.55
-A00\tGlobal Opening\t1. h3 e5 2. a3\t491022\t46.57\t3.59\t49.84
-A00\tGrob Opening: Double Grob, Coca-Cola Gambit\t1. g4 g5 2. f4\t6280\t27.83\t21.43\t50.73
-A00\tGrob Opening: Grob Gambit\t1. g4 d5 2. Bg2\t5835916\t51.93\t3.23\t44.84
-A00\tGrob Opening: Grob Gambit Declined\t1. g4 d5 2. Bg2 c6\t1056939\t47.2\t3.82\t48.98
-A00\tGrob Opening: Grob Gambit, Basman Gambit\t1. g4 d5 2. Bg2 h5 3. gxh5\t6055\t49.45\t3.55\t47.0`;
+  const TSV_FILES = [
+    "./openings_brackets/openings_a.tsv",
+    "./openings_brackets/openings_b.tsv",
+    "./openings_brackets/openings_c.tsv",
+    "./openings_brackets/openings_d.tsv",
+    "./openings_brackets/openings_e.tsv"
+  ];
+  const MASTERY_KEY = "newchess_openings_mastered_v1";
 
-  function parseSanMoves(pgnStr = "") {
-    return pgnStr
-      .replace(/\d+\.(\.\.)?/g, " ")
-      .replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, " ")
+  const PIECE_IMAGES = {
+    wp: "../assets/visuals/pieces/white_pawn.png",
+    wn: "../assets/visuals/pieces/white_knight.png",
+    wb: "../assets/visuals/pieces/white_bishop.png",
+    wr: "../assets/visuals/pieces/white_rook.png",
+    wq: "../assets/visuals/pieces/white_queen.png",
+    wk: "../assets/visuals/pieces/white_king.png",
+    bp: "../assets/visuals/pieces/black_pawn.png",
+    bn: "../assets/visuals/pieces/black_knight.png",
+    bb: "../assets/visuals/pieces/black_bishop.png",
+    br: "../assets/visuals/pieces/black_rook.png",
+    bq: "../assets/visuals/pieces/black_queen.png",
+    bk: "../assets/visuals/pieces/black_king.png"
+  };
+
+  let masteredSet = new Set(loadMastery());
+  let allLines = [];
+  let rootFolder = null;
+  let currentPath = []; // Replaces grid with sub-folders & lines at each level
+  let searchQuery = "";
+
+  let activeLine = null;
+  let trainerGame = null;
+  let trainerMoves = [];
+  let trainerPly = 0;
+  let trainerFlipped = false;
+
+  const gridEl = document.getElementById("op-grid");
+  const statusEl = document.getElementById("op-status");
+  const breadcrumbEl = document.getElementById("op-breadcrumb");
+  const searchInputEl = document.getElementById("op-search-input");
+
+  const trainerEl = document.getElementById("op-trainer");
+  const trainerTitleEl = document.getElementById("op-trainer-title");
+  const trainerMetaEl = document.getElementById("op-trainer-meta");
+  const trainerBoardEl = document.getElementById("op-trainer-board");
+  const trainerStatusEl = document.getElementById("op-trainer-status");
+  const trainerPgnEl = document.getElementById("op-trainer-pgn");
+  const masterBtnEl = document.getElementById("op-master-btn");
+
+  const settingsModalEl = document.getElementById("op-settings-modal");
+
+  function loadMastery() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(MASTERY_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveMastery() {
+    try {
+      localStorage.setItem(MASTERY_KEY, JSON.stringify(Array.from(masteredSet)));
+    } catch {}
+  }
+
+  function lineKey(line) {
+    return `${line.fullName}__${line.pgn}`;
+  }
+
+  function parseTsvText(text) {
+    const rows = [];
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      if (!raw || !raw.trim()) continue;
+      const cols = raw.split("\t");
+      if (i === 0 && cols[0]?.trim().toLowerCase() === "eco" && cols[1]?.trim().toLowerCase() === "name") {
+        continue;
+      }
+      // Columns: eco | name | pgn | playercount | win | draw | loss
+      // Intentionally ignore cols[0] (eco)
+      const name = (cols[1] || "").trim();
+      const pgn = (cols[2] || "").trim();
+      if (!name || !pgn) continue;
+
+      const players = Math.max(1, Number(cols[3]) || 1);
+      const win = Math.max(0, Number(cols[4]) || 0);
+      const draw = Math.max(0, Number(cols[5]) || 0);
+      const loss = Math.max(0, Number(cols[6]) || 0);
+
+      rows.push({
+        name,
+        pgn,
+        players,
+        win,
+        draw,
+        loss,
+        fen: pgnToFen(pgn)
+      });
+    }
+    return rows;
+  }
+
+  function extractSanMoves(pgn) {
+    if (typeof window.Chess === "function") {
+      const g = new window.Chess();
+      const loaded = g.load_pgn(pgn, { sloppy: true });
+      if (loaded) {
+        return g.history();
+      }
+    }
+    return pgn
+      .replace(/\{[^}]*\}/g, " ")
+      .replace(/\d+\.+\s*/g, " ")
+      .replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/g, " ")
       .trim()
       .split(/\s+/)
       .filter(Boolean);
   }
 
-  function parseTsvOpenings(tsvText) {
-    const lines = tsvText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+  function pgnToFen(pgn) {
+    const fallback = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    if (typeof window.Chess !== "function") return fallback;
+    const g = new window.Chess();
+    const moves = extractSanMoves(pgn);
+    for (const m of moves) {
+      const ok = g.move(m, { sloppy: true });
+      if (!ok) break;
+    }
+    return g.fen();
+  }
 
-    if (!lines.length) return [];
+  function fenToBoardMatrix(fen) {
+    const startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const placement = (fen || startFen).split(" ")[0].split("/");
+    const matrix = [];
+    for (let r = 0; r < 8; r++) {
+      const row = [];
+      const rankStr = placement[r] || "8";
+      for (const ch of rankStr) {
+        if (/[1-8]/.test(ch)) {
+          const emptyCount = parseInt(ch, 10);
+          for (let k = 0; k < emptyCount; k++) row.push(null);
+        } else {
+          const color = ch === ch.toUpperCase() ? "w" : "b";
+          const type = ch.toLowerCase();
+          row.push(color + type);
+        }
+      }
+      while (row.length < 8) row.push(null);
+      matrix.push(row.slice(0, 8));
+    }
+    return matrix;
+  }
 
-    const hasHeader = lines[0].toLowerCase().startsWith("eco\t");
-    const dataLines = hasHeader ? lines.slice(1) : lines;
+  function splitOpeningHierarchy(fullName) {
+    const colonIdx = fullName.indexOf(":");
+    if (colonIdx === -1) {
+      return { root: fullName.trim(), chain: [] };
+    }
+    const root = fullName.slice(0, colonIdx).trim();
+    const rest = fullName.slice(colonIdx + 1).trim();
+    const chain = rest.split(",").map((s) => s.trim()).filter(Boolean);
+    return { root, chain };
+  }
 
-    const groupsMap = new Map();
+  function createFolder(title, pathKey) {
+    return {
+      type: "folder",
+      title,
+      key: pathKey,
+      subfolders: new Map(),
+      lines: []
+    };
+  }
 
-    dataLines.forEach((line, idx) => {
-      const cols = line.split("\t");
-      if (cols.length < 3) return;
+  function buildTree(lines) {
+    const root = createFolder("All Openings", "__root__");
 
-      const eco = (cols[0] || "A00").trim();
-      const name = (cols[1] || "Unnamed Opening").trim();
-      const pgn = (cols[2] || "").trim();
-      const playercount = Number(cols[3] || 0);
-      const win = Number(cols[4] || 0);
-      const draw = Number(cols[5] || 0);
-      const loss = Number(cols[6] || 0);
+    for (const line of lines) {
+      const { root: topName, chain } = splitOpeningHierarchy(line.name);
+      if (!root.subfolders.has(topName)) {
+        root.subfolders.set(topName, createFolder(topName, topName));
+      }
+      let cursor = root.subfolders.get(topName);
 
-      const moves = parseSanMoves(pgn);
-      const colonIdx = name.indexOf(":");
-      const familyName = colonIdx > -1 ? name.slice(0, colonIdx).trim() : name;
-      const variationName = colonIdx > -1 ? name.slice(colonIdx + 1).trim() : name;
-
-      if (!groupsMap.has(familyName)) {
-        groupsMap.set(familyName, {
-          id: `group-${familyName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-          title: familyName,
-          subtitle: `${eco} Opening Family`,
-          eco,
-          moves: moves.slice(0, 2),
-          totalLines: 0,
-          children: []
+      if (chain.length === 0) {
+        cursor.lines.push({
+          ...line,
+          displayTitle: topName,
+          fullName: line.name
         });
+        continue;
       }
 
-      const group = groupsMap.get(familyName);
-      group.totalLines += 1;
-      if (group.moves.length === 0 && moves.length > 0) {
-        group.moves = moves.slice(0, 2);
+      for (let i = 0; i < chain.length; i++) {
+        const segment = chain[i];
+        const nextKey = `${cursor.key} > ${segment}`;
+        if (!cursor.subfolders.has(segment)) {
+          cursor.subfolders.set(segment, createFolder(segment, nextKey));
+        }
+        cursor = cursor.subfolders.get(segment);
       }
 
-      group.children.push({
-        id: `var-${eco}-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-        title: variationName,
-        fullName: name,
-        subtitle: `${eco} · ${playercount.toLocaleString()} games (${win}% W / ${draw}% D / ${loss}% L)`,
-        eco,
-        pgn,
-        moves,
-        playercount,
-        win,
-        draw,
-        loss,
-        totalLines: 1
+      cursor.lines.push({
+        ...line,
+        displayTitle: chain[chain.length - 1],
+        fullName: line.name
       });
-    });
-
-    return Array.from(groupsMap.values());
-  }
-
-  const OPENINGS_TREE = parseTsvOpenings(RAW_OPENINGS_TSV);
-
-  const gridEl = document.getElementById("openings-grid");
-  const searchEl = document.getElementById("openings-search");
-  const toolbarEl = document.getElementById("openings-toolbar");
-  const backBtnEl = document.getElementById("openings-back-btn");
-  const breadcrumbEl = document.getElementById("openings-breadcrumb");
-  const boardSectionEl = document.getElementById("openings-board-section");
-  const activeTitleEl = document.getElementById("openings-active-title");
-  const flipBtnEl = document.getElementById("openings-flip-btn");
-
-  let navStack = [];
-  let searchQuery = "";
-
-  function getMasteredMap() {
-    try {
-      return JSON.parse(localStorage.getItem(MASTERED_KEY) || "{}");
-    } catch (_) {
-      return {};
-    }
-  }
-
-  function buildMiniBoard(moves = []) {
-    const posGame = new Chess();
-    let last = null;
-
-    for (const san of moves) {
-      const applied = posGame.move(san);
-      if (!applied) break;
-      last = { from: applied.from, to: applied.to };
     }
 
-    const miniEl = document.createElement("div");
-    miniEl.className = "mini-board";
+    return root;
+  }
 
-    const boardMatrix = posGame.board();
-    const fileLetters = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  function collectDescendantLines(folder) {
+    const out = [...folder.lines];
+    for (const sub of folder.subfolders.values()) {
+      out.push(...collectDescendantLines(sub));
+    }
+    return out;
+  }
 
-    for (let rPos = 0; rPos < 8; rPos++) {
-      const rankIdx = 7 - rPos;
-      for (let fPos = 0; fPos < 8; fPos++) {
-        const squareName = fileLetters[fPos] + (rankIdx + 1);
-        const isLight = (rankIdx + fPos) % 2 !== 0;
+  function computeFolderStats(folder) {
+    const descendants = collectDescendantLines(folder);
+    const total = descendants.length;
+    let mastered = 0;
+    let weightedWin = 0;
+    let weightedDraw = 0;
+    let weightedLoss = 0;
+    let totalPlayers = 0;
 
-        const sqEl = document.createElement("div");
-        sqEl.className = `mini-sq ${isLight ? "light" : "dark"}`;
+    let representative = descendants[0] || null;
+    for (const d of descendants) {
+      if (masteredSet.has(lineKey(d))) mastered++;
+      weightedWin += d.win * d.players;
+      weightedDraw += d.draw * d.players;
+      weightedLoss += d.loss * d.players;
+      totalPlayers += d.players;
+      if (!representative || d.players > representative.players) {
+        representative = d;
+      }
+    }
 
-        if (last && (last.from === squareName || last.to === squareName)) {
-          sqEl.classList.add("mini-last");
-        }
+    const denom = totalPlayers > 0 ? totalPlayers : Math.max(1, total);
+    return {
+      total,
+      mastered,
+      win: weightedWin / denom,
+      draw: weightedDraw / denom,
+      loss: weightedLoss / denom,
+      fen: representative?.fen || "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    };
+  }
 
-        const piece = boardMatrix[rPos][fPos];
-        if (piece) {
+  function normalizeWdl(win, draw, loss) {
+    const sum = (win || 0) + (draw || 0) + (loss || 0);
+    if (sum <= 0) return { w: 34, d: 32, l: 34 };
+    return {
+      w: (win / sum) * 100,
+      d: (draw / sum) * 100,
+      l: (loss / sum) * 100
+    };
+  }
+
+  function renderMiniBoard(fen) {
+    const board = document.createElement("div");
+    board.className = "op-mini-board";
+    const matrix = fenToBoardMatrix(fen);
+
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const sq = document.createElement("div");
+        sq.className = "op-mini-sq " + (((r + c) % 2 === 0) ? "light" : "dark");
+        const code = matrix[r][c];
+        if (code && PIECE_IMAGES[code]) {
           const img = document.createElement("img");
-          img.className = "mini-piece";
-          img.src = `${app.PIECE_PATH}/${app.getPieceFilename(piece)}`;
-          img.alt = `${app.COLOR_MAP[piece.color]} ${app.TYPE_MAP[piece.type]}`;
-          sqEl.appendChild(img);
+          img.className = "op-mini-piece";
+          img.src = PIECE_IMAGES[code];
+          img.alt = "";
+          img.loading = "lazy";
+          sq.appendChild(img);
         }
-
-        miniEl.appendChild(sqEl);
+        board.appendChild(sq);
       }
     }
-
-    return miniEl;
+    return board;
   }
 
-  function getTotalCount(node) {
-    if (Array.isArray(node.children) && node.children.length) {
-      return node.children.reduce((sum, child) => sum + getTotalCount(child), 0);
+  function renderWdlBar(win, draw, loss) {
+    const { w, d, l } = normalizeWdl(win, draw, loss);
+    const bar = document.createElement("div");
+    bar.className = "op-wdl-bar";
+
+    const winEl = document.createElement("div");
+    winEl.className = "op-wdl-win";
+    winEl.style.width = `${w.toFixed(2)}%`;
+
+    const drawEl = document.createElement("div");
+    drawEl.className = "op-wdl-draw";
+    drawEl.style.width = `${d.toFixed(2)}%`;
+
+    const lossEl = document.createElement("div");
+    lossEl.className = "op-wdl-loss";
+    lossEl.style.width = `${l.toFixed(2)}%`;
+
+    bar.append(winEl, drawEl, lossEl);
+    return bar;
+  }
+
+  function renderBreadcrumb() {
+    if (!breadcrumbEl) return;
+    breadcrumbEl.replaceChildren();
+    if (searchQuery.trim() || currentPath.length === 0) {
+      breadcrumbEl.hidden = true;
+      return;
     }
-    return typeof node.totalLines === "number" ? node.totalLines : 1;
+    breadcrumbEl.hidden = false;
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "op-crumb-btn";
+    allBtn.textContent = "All Openings";
+    allBtn.addEventListener("click", () => {
+      currentPath = [];
+      renderView();
+    });
+    breadcrumbEl.appendChild(allBtn);
+
+    currentPath.forEach((folder, idx) => {
+      const sep = document.createElement("span");
+      sep.className = "op-crumb-sep";
+      sep.textContent = "›";
+      breadcrumbEl.appendChild(sep);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "op-crumb-btn";
+      btn.textContent = folder.title;
+      btn.addEventListener("click", () => {
+        currentPath = currentPath.slice(0, idx + 1);
+        renderView();
+      });
+      breadcrumbEl.appendChild(btn);
+    });
   }
 
-  function getMasteredCount(node) {
-    const masteredMap = getMasteredMap();
-    if (Array.isArray(node.children) && node.children.length) {
-      return node.children.reduce((sum, child) => sum + getMasteredCount(child), 0);
-    }
-    return masteredMap[node.id] ? 1 : 0;
+  function createFolderCard(folder) {
+    const stats = computeFolderStats(folder);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "op-card";
+
+    card.appendChild(renderMiniBoard(stats.fen));
+
+    const title = document.createElement("div");
+    title.className = "op-card-title";
+    title.textContent = folder.title;
+    title.title = folder.title;
+    card.appendChild(title);
+
+    const sub = document.createElement("div");
+    sub.className = "op-card-sub mastery";
+    if (stats.mastered > 0 && stats.mastered >= stats.total) sub.classList.add("done");
+    else if (stats.mastered > 0) sub.classList.add("some");
+    sub.textContent = `${stats.mastered}/${stats.total} mastered`;
+    card.appendChild(sub);
+
+    card.appendChild(renderWdlBar(stats.win, stats.draw, stats.loss));
+
+    card.addEventListener("click", () => {
+      currentPath.push(folder);
+      renderView();
+    });
+    return card;
   }
 
-  function collectMatchingNodes(nodes, q) {
-    const results = [];
-    for (const node of nodes) {
-      const hay = `${node.title} ${node.fullName || ""} ${node.eco || ""} ${node.subtitle || ""} ${(node.moves || []).join(" ")}`.toLowerCase();
-      if (hay.includes(q)) {
-        results.push(node);
-      }
-      if (Array.isArray(node.children) && node.children.length) {
-        results.push(...collectMatchingNodes(node.children, q));
-      }
-    }
-    return results;
+  function createLineCard(line) {
+    const isMastered = masteredSet.has(lineKey(line));
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "op-card";
+
+    card.appendChild(renderMiniBoard(line.fen));
+
+    const title = document.createElement("div");
+    title.className = "op-card-title";
+    title.textContent = line.displayTitle || line.name;
+    title.title = line.name;
+    card.appendChild(title);
+
+    const sub = document.createElement("div");
+    sub.className = "op-card-sub moves";
+    sub.textContent = isMastered ? `Mastered · ${line.pgn}` : line.pgn;
+    sub.title = line.pgn;
+    card.appendChild(sub);
+
+    card.appendChild(renderWdlBar(line.win, line.draw, line.loss));
+
+    card.addEventListener("click", () => openTrainer(line));
+    return card;
   }
 
-  function loadLineOnBoard(node) {
-    app.openings.game.reset();
-    app.lastMove = null;
-    app.selectedSquare = null;
-    app.legalTargets = [];
-
-    for (const san of node.moves || []) {
-      const applied = app.openings.game.move(san);
-      if (!applied) break;
-      app.lastMove = { from: applied.from, to: applied.to };
-    }
-
-    const label = node.fullName || node.title;
-    activeTitleEl.textContent = `${label} — ${node.pgn || (node.moves || []).join(" ")}`;
-    boardSectionEl.classList.remove("hidden");
-    app.renderBoard();
-    app.renderMoveBar();
-  }
-
-  function handleCardClick(node) {
-    if (Array.isArray(node.children) && node.children.length > 0) {
-      navStack.push(node);
-      searchQuery = "";
-      if (searchEl) searchEl.value = "";
-      renderCards();
-    } else {
-      loadLineOnBoard(node);
-    }
-  }
-
-  function renderCards() {
-    if (!gridEl) return;
-    gridEl.innerHTML = "";
+  function renderView() {
+    if (!gridEl || !rootFolder) return;
+    renderBreadcrumb();
+    gridEl.replaceChildren();
 
     const q = searchQuery.trim().toLowerCase();
-    let itemsToShow = [];
-
     if (q) {
-      toolbarEl.classList.remove("hidden");
-      breadcrumbEl.textContent = `Search results for "${searchQuery.trim()}"`;
-      itemsToShow = collectMatchingNodes(OPENINGS_TREE, q);
-    } else if (navStack.length > 0) {
-      const currentParent = navStack[navStack.length - 1];
-      toolbarEl.classList.remove("hidden");
-      breadcrumbEl.textContent = navStack.map((n) => n.title).join(" › ");
-      itemsToShow = currentParent.children || [];
-    } else {
-      toolbarEl.classList.add("hidden");
-      breadcrumbEl.textContent = "";
-      itemsToShow = OPENINGS_TREE;
-    }
-
-    if (!itemsToShow.length) {
-      gridEl.innerHTML = `<p style="color:#aeb4bd;grid-column:1/-1;">No openings matched.</p>`;
+      const matches = allLines.filter(
+        (l) => l.name.toLowerCase().includes(q) || l.pgn.toLowerCase().includes(q)
+      );
+      statusEl.textContent = `${matches.length} matching lines for "${searchQuery.trim()}"`;
+      for (const line of matches.slice(0, 120)) {
+        gridEl.appendChild(createLineCard(line));
+      }
       return;
     }
 
-    for (const node of itemsToShow) {
-      const card = document.createElement("div");
-      card.className = "opening-card";
+    const activeFolder = currentPath.length ? currentPath[currentPath.length - 1] : rootFolder;
+    const folders = Array.from(activeFolder.subfolders.values()).sort((a, b) =>
+      a.title.localeCompare(b.title)
+    );
+    const lines = activeFolder.lines.slice();
 
-      const miniBoard = buildMiniBoard(node.moves || []);
-      card.appendChild(miniBoard);
+    statusEl.textContent =
+      activeFolder === rootFolder
+        ? `${folders.length} opening families · ${allLines.length} lines`
+        : `${activeFolder.title} — ${folders.length} sub-folders · ${lines.length} lines`;
 
-      if (node.subtitle) {
-        const subEl = document.createElement("div");
-        subEl.className = "opening-card-sub";
-        subEl.textContent = node.subtitle;
-        card.appendChild(subEl);
-      }
-
-      const titleEl = document.createElement("div");
-      titleEl.className = "opening-card-title";
-      titleEl.textContent = node.title;
-      card.appendChild(titleEl);
-
-      const mastered = getMasteredCount(node);
-      const total = getTotalCount(node);
-      const pct = total > 0 ? Math.min(100, Math.round((mastered / total) * 100)) : 0;
-
-      const countEl = document.createElement("div");
-      countEl.className = "opening-card-sub";
-      countEl.textContent = `${mastered}/${total} mastered`;
-      card.appendChild(countEl);
-
-      const trackEl = document.createElement("div");
-      trackEl.className = "opening-progress-track";
-      const fillEl = document.createElement("div");
-      fillEl.className = "opening-progress-fill";
-      fillEl.style.width = `${pct}%`;
-      trackEl.appendChild(fillEl);
-      card.appendChild(trackEl);
-
-      card.addEventListener("click", () => handleCardClick(node));
-      gridEl.appendChild(card);
+    for (const sub of folders) {
+      gridEl.appendChild(createFolderCard(sub));
+    }
+    for (const ln of lines) {
+      gridEl.appendChild(createLineCard(ln));
     }
   }
 
-  app.openings = {
-    game: new Chess(),
+  function rebuildTrainerBoard() {
+    if (!trainerBoardEl || !trainerGame) return;
+    trainerBoardEl.innerHTML = "";
+    const board = trainerGame.board();
+    const hist = trainerGame.history({ verbose: true });
+    const lastMove = hist.length ? hist[hist.length - 1] : null;
 
-    enterOpeningsMode() {
-      app.mode = "openings";
-      navStack = [];
-      searchQuery = "";
-      if (searchEl) searchEl.value = "";
-      boardSectionEl?.classList.add("hidden");
-      renderCards();
-    },
+    const ranks = trainerFlipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
+    const files = trainerFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
 
-    goBack() {
-      if (searchQuery.trim()) {
-        searchQuery = "";
-        if (searchEl) searchEl.value = "";
-        renderCards();
-        return;
-      }
-      if (navStack.length > 0) {
-        navStack.pop();
-        renderCards();
+    for (const r of ranks) {
+      for (const f of files) {
+        const sqName = "abcdefgh"[f] + r;
+        const cell = document.createElement("div");
+        cell.className = "op-sq " + (((r + f) % 2 === 0) ? "light" : "dark");
+        if (lastMove && (lastMove.from === sqName || lastMove.to === sqName)) {
+          cell.classList.add("last");
+        }
+        const piece = board[8 - r][f];
+        if (piece) {
+          const code = piece.color + piece.type;
+          if (PIECE_IMAGES[code]) {
+            const img = document.createElement("img");
+            img.className = "op-piece";
+            img.src = PIECE_IMAGES[code];
+            img.alt = "";
+            cell.appendChild(img);
+          }
+        }
+        trainerBoardEl.appendChild(cell);
       }
     }
-  };
+  }
 
-  backBtnEl?.addEventListener("click", () => app.openings.goBack());
-  searchEl?.addEventListener("input", (e) => {
-    searchQuery = e.target.value || "";
-    renderCards();
-  });
-  flipBtnEl?.addEventListener("click", () => {
-    app.isFlipped = !app.isFlipped;
-    app.renderBoard();
-  });
-
-  window.buttonOpenings = function () {
-    if (window.location.pathname.includes("/openings/")) {
-      app.openings.enterOpeningsMode();
-    } else {
-      window.location.href = `${app.rootPrefix}openings/index.html`;
+  function syncTrainerStep(targetPly) {
+    if (!activeLine || typeof window.Chess !== "function") return;
+    trainerPly = Math.max(0, Math.min(trainerMoves.length, targetPly));
+    trainerGame = new window.Chess();
+    for (let i = 0; i < trainerPly; i++) {
+      trainerGame.move(trainerMoves[i], { sloppy: true });
     }
-  };
+    rebuildTrainerBoard();
+    trainerStatusEl.textContent = `Move ${trainerPly} of ${trainerMoves.length} · W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
+    trainerPgnEl.textContent = activeLine.pgn;
 
-  window.buttonChess = function () {
-    window.location.href = `${app.rootPrefix}chess/index.html`;
-  };
+    const done = masteredSet.has(lineKey(activeLine));
+    masterBtnEl.textContent = done ? "Mastered ✓" : "Mark Mastered";
+    masterBtnEl.classList.toggle("active", done);
+  }
 
-  window.buttonPuzzles = function () {
-    window.location.href = `${app.rootPrefix}puzzles/index.html`;
-  };
+  function openTrainer(line) {
+    activeLine = line;
+    trainerMoves = extractSanMoves(line.pgn);
+    trainerFlipped = false;
+    trainerTitleEl.textContent = line.name;
+    trainerMetaEl.textContent = `Games: ${line.players.toLocaleString()} · Win ${line.win}% · Draw ${line.draw}% · Loss ${line.loss}%`;
+    trainerEl.hidden = false;
+    syncTrainerStep(trainerMoves.length);
+    trainerEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
 
-  window.buttonSettings = function () {};
-  window.buttonResign = function () {};
-  window.buttonDraw = function () {};
-  window.buttonFlip = function () {
-    app.isFlipped = !app.isFlipped;
-    app.renderBoard();
-  };
-  window.openingsModeButtons = function () {};
+  function closeTrainer() {
+    activeLine = null;
+    trainerEl.hidden = true;
+  }
 
-  renderCards();
-})(window.ChessApp);
+  async function init() {
+    searchInputEl?.addEventListener("input", () => {
+      searchQuery = searchInputEl.value || "";
+      renderView();
+    });
+
+    document.getElementById("op-step-start-btn")?.addEventListener("click", () => syncTrainerStep(0));
+    document.getElementById("op-step-prev-btn")?.addEventListener("click", () => syncTrainerStep(trainerPly - 1));
+    document.getElementById("op-step-next-btn")?.addEventListener("click", () => syncTrainerStep(trainerPly + 1));
+    document.getElementById("op-step-end-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length));
+    document.getElementById("op-flip-btn")?.addEventListener("click", () => {
+      trainerFlipped = !trainerFlipped;
+      rebuildTrainerBoard();
+    });
+    document.getElementById("op-close-trainer-btn")?.addEventListener("click", closeTrainer);
+
+    masterBtnEl?.addEventListener("click", () => {
+      if (!activeLine) return;
+      const key = lineKey(activeLine);
+      if (masteredSet.has(key)) masteredSet.delete(key);
+      else masteredSet.add(key);
+      saveMastery();
+      syncTrainerStep(trainerPly);
+      renderView();
+    });
+
+    document.getElementById("op-settings-btn")?.addEventListener("click", () => {
+      settingsModalEl.hidden = false;
+      settingsModalEl.setAttribute("aria-hidden", "false");
+    });
+    const closeSettings = () => {
+      settingsModalEl.hidden = true;
+      settingsModalEl.setAttribute("aria-hidden", "true");
+    };
+    document.getElementById("op-settings-close")?.addEventListener("click", closeSettings);
+    document.getElementById("op-settings-backdrop")?.addEventListener("click", closeSettings);
+    document.getElementById("op-settings-save")?.addEventListener("click", closeSettings);
+    document.getElementById("op-reset-mastery-btn")?.addEventListener("click", () => {
+      masteredSet.clear();
+      saveMastery();
+      renderView();
+      if (activeLine) syncTrainerStep(trainerPly);
+    });
+
+    const loaded = [];
+    for (const path of TSV_FILES) {
+      try {
+        const res = await fetch(path);
+        if (!res.ok) continue;
+        const txt = await res.text();
+        loaded.push(...parseTsvText(txt));
+      } catch {}
+    }
+
+    allLines = loaded;
+    rootFolder = buildTree(allLines);
+    renderView();
+  }
+
+  init();
+})();
