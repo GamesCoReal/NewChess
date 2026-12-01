@@ -37,11 +37,12 @@
   let trainerGame = null;
   let trainerMoves = [];
   let trainerPly = 0;
-  let trainerFlipped = false;
+  let trainerFlipped = false; // false => You play White (bottom), Maia plays Black (top); true => You play Black (bottom), Maia plays White (top)
   let selectedSq = null;
   let hintStage = 0; // 0: none, 1: from square highlight, 2: to square highlight + arrow
   let hintFromSq = null;
   let hintToSq = null;
+  let maiaTimerId = null;
   let motifDetectorFn = null;
 
   const browserViewEl = document.getElementById("op-browser-view");
@@ -67,6 +68,21 @@
 
   const settingsModalEl = document.getElementById("op-settings-modal");
 
+  function getUserColor() {
+    return trainerFlipped ? "b" : "w";
+  }
+
+  function getMaiaColor() {
+    return trainerFlipped ? "w" : "b";
+  }
+
+  function clearMaiaTimer() {
+    if (maiaTimerId !== null) {
+      window.clearTimeout(maiaTimerId);
+      maiaTimerId = null;
+    }
+  }
+
   function loadMastery() {
     try {
       const raw = JSON.parse(localStorage.getItem(MASTERY_KEY) || "[]");
@@ -88,11 +104,11 @@
 
   function parseTsvText(text) {
     const rows = [];
-    const lines = text.split(/\r?\n/);
+    const lines = text.split(/\\r?\\n/);
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
       if (!raw || !raw.trim()) continue;
-      const cols = raw.split("\t");
+      const cols = raw.split("\\t");
       if (i === 0 && cols[0]?.trim().toLowerCase() === "eco" && cols[1]?.trim().toLowerCase() === "name") {
         continue;
       }
@@ -125,7 +141,7 @@
     const g = new window.Chess();
     const tokens = pgn
       .replace(/\{[^}]*\}/g, " ")
-      .replace(/\d+\.+\s*/g, " ")
+      .replace(/\d+\.*/g, " ")
       .replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/g, " ")
       .trim()
       .split(/\s+/)
@@ -644,14 +660,63 @@
     hintToSq = null;
   }
 
+  function updatePlayerLabels() {
+    const userSide = getUserColor() === "w" ? "White" : "Black";
+    const maiaSide = getMaiaColor() === "w" ? "White" : "Black";
+    if (topPlayerEl) topPlayerEl.textContent = `Maia (${maiaSide})`;
+    if (bottomPlayerEl) bottomPlayerEl.textContent = `You (${userSide})`;
+    if (topClockEl && activeLine) {
+      topClockEl.textContent = `W ${activeLine.win}% / D ${activeLine.draw}% / L ${activeLine.loss}%`;
+    }
+  }
+
+  function advanceOneMoveFromLine() {
+    if (!trainerGame || trainerPly >= trainerMoves.length) return false;
+    const expected = trainerMoves[trainerPly];
+    if (!expected) return false;
+    const applied = trainerGame.move({
+      from: expected.from,
+      to: expected.to,
+      promotion: expected.promotion || "q"
+    });
+    if (!applied) return false;
+    trainerPly++;
+    selectedSq = null;
+    resetHintState();
+    return true;
+  }
+
+  function maybeScheduleMaiaReply() {
+    clearMaiaTimer();
+    if (!activeLine || !trainerGame || trainerPly >= trainerMoves.length) return;
+    if (trainerGame.turn() !== getMaiaColor()) return;
+
+    maiaTimerId = window.setTimeout(() => {
+      maiaTimerId = null;
+      if (!activeLine || !trainerGame || trainerPly >= trainerMoves.length) return;
+      if (trainerGame.turn() !== getMaiaColor()) return;
+      const maiaMove = trainerMoves[trainerPly];
+      if (advanceOneMoveFromLine()) {
+        updateTrainerReadout();
+        rebuildTrainerBoard();
+        if (bannerEl && maiaMove) {
+          bannerEl.textContent = `Maia played ${maiaMove.san} — Your turn`;
+        }
+        maybeScheduleMaiaReply();
+      }
+    }, 260);
+  }
+
   function handleTrainerSquareClick(sqName) {
     if (!trainerGame || trainerPly >= trainerMoves.length) return;
+    if (trainerGame.turn() !== getUserColor()) return;
+
     const expected = trainerMoves[trainerPly];
     if (!expected) return;
 
     if (!selectedSq) {
       const piece = trainerGame.get(sqName);
-      if (piece && piece.color === trainerGame.turn()) {
+      if (piece && piece.color === getUserColor()) {
         selectedSq = sqName;
         rebuildTrainerBoard();
       }
@@ -669,11 +734,10 @@
     selectedSq = null;
 
     if (from === expected.from && to === expected.to) {
-      trainerGame.move({ from: expected.from, to: expected.to, promotion: expected.promotion || "q" });
-      trainerPly++;
-      resetHintState();
+      advanceOneMoveFromLine();
       updateTrainerReadout();
       rebuildTrainerBoard();
+      maybeScheduleMaiaReply();
     } else {
       if (bannerEl) {
         bannerEl.textContent = `Not that move — try again or use Hint (${trainerPly + 1}/${trainerMoves.length})`;
@@ -684,6 +748,7 @@
 
   function handleHintClick() {
     if (!trainerGame || trainerPly >= trainerMoves.length) return;
+    if (trainerGame.turn() !== getUserColor()) return;
     const expected = trainerMoves[trainerPly];
     if (!expected) return;
 
@@ -700,6 +765,17 @@
       if (bannerEl) bannerEl.textContent = `Hint 2: ${expected.from.toUpperCase()} → ${expected.to.toUpperCase()} (${expected.san})`;
     }
     rebuildTrainerBoard();
+  }
+
+  function handleFlipClick() {
+    clearMaiaTimer();
+    trainerFlipped = !trainerFlipped;
+    selectedSq = null;
+    resetHintState();
+    updatePlayerLabels();
+    updateTrainerReadout();
+    rebuildTrainerBoard();
+    maybeScheduleMaiaReply();
   }
 
   function updateTrainerReadout() {
@@ -721,7 +797,8 @@
         bannerEl.textContent = `Completed: ${activeLine.name}`;
       } else {
         const turnSide = trainerGame?.turn() === "w" ? "White" : "Black";
-        bannerEl.textContent = `${activeLine.name} — ${turnSide} to move`;
+        const actor = trainerGame?.turn() === getMaiaColor() ? "Maia" : "You";
+        bannerEl.textContent = `${activeLine.name} — ${actor} (${turnSide})`;
       }
     }
 
@@ -732,8 +809,9 @@
     }
   }
 
-  function syncTrainerStep(targetPly) {
+  function syncTrainerStep(targetPly, allowMaiaAuto = true) {
     if (!activeLine || typeof window.Chess !== "function") return;
+    clearMaiaTimer();
     trainerPly = Math.max(0, Math.min(trainerMoves.length, targetPly));
     selectedSq = null;
     resetHintState();
@@ -742,8 +820,12 @@
       const m = trainerMoves[i];
       trainerGame.move({ from: m.from, to: m.to, promotion: m.promotion || "q" });
     }
+    updatePlayerLabels();
     updateTrainerReadout();
     rebuildTrainerBoard();
+    if (allowMaiaAuto) {
+      maybeScheduleMaiaReply();
+    }
   }
 
   function syncUrlWithOpening(line) {
@@ -761,6 +843,7 @@
   }
 
   function openTrainer(line) {
+    clearMaiaTimer();
     activeLine = line;
     trainerMoves = extractVerboseMoves(line.pgn);
     trainerFlipped = false;
@@ -768,19 +851,16 @@
     if (browserViewEl) browserViewEl.hidden = true;
     if (trainerEl) trainerEl.hidden = false;
 
-    if (topPlayerEl) topPlayerEl.textContent = line.name;
-    if (topClockEl) topClockEl.textContent = `W ${line.win}% / D ${line.draw}% / L ${line.loss}%`;
-    if (bottomPlayerEl) bottomPlayerEl.textContent = "You (Line Drill)";
-
     if (targetNameEl) targetNameEl.textContent = line.displayTitle || line.name;
     if (targetPgnEl) targetPgnEl.textContent = line.pgn;
     renderMiniBoardInto(targetMiniBoardEl, line.fen, "op-mini");
 
     syncUrlWithOpening(line);
-    syncTrainerStep(0);
+    syncTrainerStep(0, true);
   }
 
   function closeTrainer() {
+    clearMaiaTimer();
     activeLine = null;
     selectedSq = null;
     resetHintState();
@@ -809,13 +889,12 @@
       renderView();
     });
 
-    document.getElementById("op-flip-btn")?.addEventListener("click", () => {
-      trainerFlipped = !trainerFlipped;
-      rebuildTrainerBoard();
-    });
+    document.getElementById("op-prev-btn")?.addEventListener("click", () => syncTrainerStep(trainerPly - 1, false));
     document.getElementById("op-hint-btn")?.addEventListener("click", handleHintClick);
-    document.getElementById("op-restart-btn")?.addEventListener("click", () => syncTrainerStep(0));
-    document.getElementById("op-complete-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length));
+    document.getElementById("op-flip-btn")?.addEventListener("click", handleFlipClick);
+    document.getElementById("op-next-btn")?.addEventListener("click", () => syncTrainerStep(trainerPly + 1, false));
+    document.getElementById("op-restart-btn")?.addEventListener("click", () => syncTrainerStep(0, true));
+    document.getElementById("op-complete-btn")?.addEventListener("click", () => syncTrainerStep(trainerMoves.length, false));
     document.getElementById("op-back-btn")?.addEventListener("click", closeTrainer);
 
     masterBtnEl?.addEventListener("click", () => {

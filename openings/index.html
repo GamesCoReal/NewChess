@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
   <title>Openings — NewChess</title>
   <link rel="stylesheet" href="../src/base.css" />
-  <link rel="stylesheet" href="./openings.css?v=3" />
+  <link rel="stylesheet" href="./openings.css?v=4" />
 </head>
 <body data-mode="openings" data-root="../">
   <div class="app-shell">
@@ -40,7 +40,7 @@
 
     <section id="op-trainer" class="op-trainer" hidden aria-label="Opening practice board">
       <div class="player-row">
-        <span id="top-player-label">Opening Line</span>
+        <span id="top-player-label">Maia</span>
         <span id="top-clock-label" class="op-target-badge">Target</span>
       </div>
 
@@ -56,8 +56,10 @@
       </div>
 
       <div class="action-row" id="op-pz-actions">
+        <button type="button" class="btn" id="op-prev-btn" aria-label="Previous move">←</button>
         <button type="button" class="btn" id="op-hint-btn">Hint</button>
         <button type="button" class="btn" id="op-flip-btn">Flip</button>
+        <button type="button" class="btn" id="op-next-btn" aria-label="Next move">→</button>
       </div>
 
       <div class="move-bar" id="move-bar"></div>
@@ -99,7 +101,7 @@
       </div>
       <div class="op-modal-body">
         <p class="op-modal-note">
-          Drill leaf opening lines with puzzle hints, ending board previews, and local motif detection.
+          Drill leaf opening lines against Maia's line moves, with puzzle hints, ending board previews, and local motif detection.
         </p>
       </div>
       <div class="op-modal-foot">
@@ -110,6 +112,6 @@
   </div>
 
   <script src="../src/chess.min.js"></script>
-  <script src="./openings.js?v=3"></script>
+  <script src="./openings.js?v=4"></script>
 </body>
 </html>
