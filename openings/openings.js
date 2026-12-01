@@ -37,9 +37,9 @@
   let trainerGame = null;
   let trainerMoves = [];
   let trainerPly = 0;
-  let trainerFlipped = false; // false => You play White (bottom), Maia plays Black (top); true => You play Black (bottom), Maia plays White (top)
+  let trainerFlipped = false; // false => You play White (bottom), Maia plays Black (top)
   let selectedSq = null;
-  let hintStage = 0; // 0: none, 1: from square highlight, 2: to square highlight + arrow
+  let hintStage = 0;
   let hintFromSq = null;
   let hintToSq = null;
   let maiaTimerId = null;
@@ -65,8 +65,13 @@
   const targetPgnEl = document.getElementById("op-target-pgn");
   const motifsListEl = document.getElementById("op-motifs-list");
   const masterBtnEl = document.getElementById("op-master-btn");
-
   const settingsModalEl = document.getElementById("op-settings-modal");
+
+  function getChessConstructor() {
+    if (typeof window.Chess === "function") return window.Chess;
+    if (window.Chess && typeof window.Chess.Chess === "function") return window.Chess.Chess;
+    return null;
+  }
 
   function getUserColor() {
     return trainerFlipped ? "b" : "w";
@@ -102,9 +107,49 @@
     return `${line.fullName || line.name}__${line.pgn}`;
   }
 
+  function tokenizePgnMoves(pgn) {
+    const cleaned = String(pgn || "")
+      .replace(/\{[^}]*\}/g, " ")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\$\d+/g, " ")
+      .replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/g, " ")
+      .replace(/(\d+\.+)([KQRBN]?[a-h1-8xO=-]+)/g, "$1 $2")
+      .replace(/\d+\.+/g, " ")
+      .replace(/[!?]+/g, " ")
+      .trim();
+
+    return cleaned ? cleaned.split(/\s+/).filter(Boolean) : [];
+  }
+
+  function extractVerboseMoves(pgn) {
+    const ChessCtor = getChessConstructor();
+    if (!ChessCtor) return [];
+    const g = new ChessCtor();
+    const tokens = tokenizePgnMoves(pgn);
+    const verboseList = [];
+    for (const tok of tokens) {
+      const mv = g.move(tok, { sloppy: true });
+      if (!mv) break;
+      verboseList.push(mv);
+    }
+    return verboseList;
+  }
+
+  function pgnToFen(pgn) {
+    const fallback = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const ChessCtor = getChessConstructor();
+    if (!ChessCtor) return fallback;
+    const g = new ChessCtor();
+    const moves = extractVerboseMoves(pgn);
+    for (const m of moves) {
+      g.move({ from: m.from, to: m.to, promotion: m.promotion || "q" });
+    }
+    return g.fen();
+  }
+
   function parseTsvText(text) {
     const rows = [];
-    const lines = text.split(/\r?\n/);
+    const lines = String(text || "").split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
       if (!raw || !raw.trim()) continue;
@@ -112,7 +157,6 @@
       if (i === 0 && cols[0]?.trim().toLowerCase() === "eco" && cols[1]?.trim().toLowerCase() === "name") {
         continue;
       }
-      // Columns: eco | name | pgn | playercount | win | draw | loss
       const name = (cols[1] || "").trim();
       const pgn = (cols[2] || "").trim();
       if (!name || !pgn) continue;
@@ -133,37 +177,6 @@
       });
     }
     return rows;
-  }
-
-  function extractVerboseMoves(pgn) {
-    if (typeof window.Chess !== "function") return [];
-    const g = new window.Chess();
-    const tokens = pgn
-      .replace(/\{[^}]*\}/g, " ")
-      .replace(/\d+\.*/g, " ")
-      .replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/g, " ")
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
-
-    const verboseList = [];
-    for (const tok of tokens) {
-      const mv = g.move(tok, { sloppy: true });
-      if (!mv) break;
-      verboseList.push(mv);
-    }
-    return verboseList;
-  }
-
-  function pgnToFen(pgn) {
-    const fallback = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    if (typeof window.Chess !== "function") return fallback;
-    const g = new window.Chess();
-    const moves = extractVerboseMoves(pgn);
-    for (const m of moves) {
-      g.move({ from: m.from, to: m.to, promotion: m.promotion || "q" });
-    }
-    return g.fen();
   }
 
   function fenToBoardMatrix(fen) {
@@ -312,8 +325,11 @@
           const img = document.createElement("img");
           img.className = `${classPrefix}-piece`;
           img.src = PIECE_IMAGES[code];
-          img.alt = "";
-          img.loading = "lazy";
+          img.alt = code;
+          img.style.display = "block";
+          img.style.width = "86%";
+          img.style.height = "86%";
+          img.style.objectFit = "contain";
           sq.appendChild(img);
         }
         container.appendChild(sq);
@@ -639,7 +655,7 @@
             const img = document.createElement("img");
             img.className = "op-piece";
             img.src = PIECE_IMAGES[code];
-            img.alt = "";
+            img.alt = code;
             cell.appendChild(img);
           }
         }
@@ -738,8 +754,11 @@
       rebuildTrainerBoard();
       maybeScheduleMaiaReply();
     } else {
-      if (bannerEl) {
-        bannerEl.textContent = `Not that move — try again or use Hint (${trainerPly + 1}/${trainerMoves.length})`;
+      const clickedPiece = trainerGame.get(to);
+      if (clickedPiece && clickedPiece.color === getUserColor()) {
+        selectedSq = to;
+      } else if (bannerEl) {
+        bannerEl.textContent = `Line move is ${expected.san} (${expected.from} → ${expected.to}) — try again or tap Hint`;
       }
       rebuildTrainerBoard();
     }
@@ -809,12 +828,13 @@
   }
 
   function syncTrainerStep(targetPly, allowMaiaAuto = true) {
-    if (!activeLine || typeof window.Chess !== "function") return;
+    const ChessCtor = getChessConstructor();
+    if (!activeLine || !ChessCtor) return;
     clearMaiaTimer();
     trainerPly = Math.max(0, Math.min(trainerMoves.length, targetPly));
     selectedSq = null;
     resetHintState();
-    trainerGame = new window.Chess();
+    trainerGame = new ChessCtor();
     for (let i = 0; i < trainerPly; i++) {
       const m = trainerMoves[i];
       trainerGame.move({ from: m.from, to: m.to, promotion: m.promotion || "q" });
@@ -852,7 +872,7 @@
 
     if (targetNameEl) targetNameEl.textContent = line.displayTitle || line.name;
     if (targetPgnEl) targetPgnEl.textContent = line.pgn;
-    renderMiniBoardInto(targetMiniBoardEl, line.fen, "op-mini");
+    renderMiniBoardInto(targetMiniBoardEl, line.fen || pgnToFen(line.pgn), "op-mini");
 
     syncUrlWithOpening(line);
     syncTrainerStep(0, true);
