@@ -4,11 +4,92 @@
   let maiaLoadError = null;
   let maiaInitPromise = null;
 
-  localStorage.removeItem("chess_saved_games");
+  const SAVED_GAMES_KEY = "newchess_saved_games_v1";
+  const LEGACY_SAVED_GAMES_KEY = "chess_saved_games";
+  const GAMES_UPDATED_EVENT = "newchess:games-updated";
+  let currentSessionGameId = null;
+
+  function readSavedGamesList() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SAVED_GAMES_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeSavedGamesList(list) {
+    const trimmed = Array.isArray(list) ? list.slice(0, 100) : [];
+    try {
+      localStorage.setItem(SAVED_GAMES_KEY, JSON.stringify(trimmed));
+      localStorage.setItem(LEGACY_SAVED_GAMES_KEY, JSON.stringify(trimmed));
+    } catch {}
+    try {
+      window.dispatchEvent(new CustomEvent(GAMES_UPDATED_EVENT, { detail: { games: trimmed } }));
+    } catch {}
+    return trimmed;
+  }
+
+  function persistCurrentGameSnapshot(overrideResult = null) {
+    if (!app?.game) return null;
+    const moves = app.game.history();
+    const pgn = app.game.pgn();
+    if (!moves.length && !pgn) return null;
+
+    if (!currentSessionGameId) {
+      currentSessionGameId = `play_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    }
+
+    const winnerColor = overrideResult?.winnerColor || null;
+    const how = overrideResult?.how || null;
+    const resultStr =
+      overrideResult?.result ||
+      (winnerColor === "draw" || how === "stalemate" || how === "draw"
+        ? "1/2-1/2"
+        : winnerColor === "w"
+        ? "1-0"
+        : winnerColor === "b"
+        ? "0-1"
+        : "*");
+
+    const record = {
+      id: currentSessionGameId,
+      date: new Date().toISOString(),
+      savedAt: new Date().toISOString(),
+      white: app.playerColor === "w" ? `You (${app.yourElo ?? 250})` : `Maia (${app.maiaElo ?? 250})`,
+      black: app.playerColor === "b" ? `You (${app.yourElo ?? 250})` : `Maia (${app.maiaElo ?? 250})`,
+      playerColor: app.playerColor,
+      winnerColor: winnerColor || "*",
+      how: how || "in-progress",
+      result: resultStr,
+      delta: winnerColor ? getDeltaString(winnerColor, how) : "0",
+      yourElo: app.yourElo,
+      maiaElo: app.maiaElo,
+      maiaVersion: app.maiaVersion,
+      stats: getCurrentComputedStats(),
+      pgn,
+      fen: app.game.fen(),
+      moves
+    };
+
+    const existing = readSavedGamesList();
+    const idx = existing.findIndex((g) => g.id === currentSessionGameId);
+    const next = idx >= 0 ? [...existing] : [record, ...existing];
+    if (idx >= 0) next[idx] = record;
+
+    writeSavedGamesList(next);
+    if (app.REVIEW_HANDOFF_KEY) {
+      try {
+        localStorage.setItem(app.REVIEW_HANDOFF_KEY, JSON.stringify(record));
+      } catch {}
+    }
+    return record;
+  }
 
   function openReviewPage(record) {
-    if (!record?.pgn) return;
-    localStorage.setItem(app.REVIEW_HANDOFF_KEY, JSON.stringify(record));
+    const saved = persistCurrentGameSnapshot(record) || record;
+    if (!saved?.pgn) return;
+    localStorage.setItem(app.REVIEW_HANDOFF_KEY, JSON.stringify(saved));
     window.location.href = `${app.rootPrefix}review/`;
   }
 
@@ -75,8 +156,19 @@
 
   function buildFinishedGameRecord(winnerColor, how) {
     return {
-      id: Date.now(),
+      id: currentSessionGameId || Date.now(),
       date: new Date().toISOString(),
+      savedAt: new Date().toISOString(),
+      white: app.playerColor === "w" ? `You (${app.yourElo ?? 250})` : `Maia (${app.maiaElo ?? 250})`,
+      black: app.playerColor === "b" ? `You (${app.yourElo ?? 250})` : `Maia (${app.maiaElo ?? 250})`,
+      result:
+        winnerColor === "draw" || how === "stalemate" || how === "draw"
+          ? "1/2-1/2"
+          : winnerColor === "w"
+          ? "1-0"
+          : winnerColor === "b"
+          ? "0-1"
+          : "*",
       playerColor: app.playerColor,
       winnerColor,
       how,
@@ -94,6 +186,7 @@
   function startNewGameFromEndgame() {
     document.getElementById("endgame-popup")?.classList.add("hidden");
 
+    currentSessionGameId = null;
     app.game = new Chess();
     app.mode = "chess";
     app.isGameOver = false;
@@ -117,7 +210,7 @@
 
   function reviewGameFromEndgame() {
     const state = app.lastEndGameState || { winnerColor: "draw", how: "draw" };
-    const record = buildFinishedGameRecord(state.winnerColor, state.how);
+    const record = persistCurrentGameSnapshot(state) || buildFinishedGameRecord(state.winnerColor, state.how);
     document.getElementById("endgame-popup")?.classList.add("hidden");
     app.isGameOver = false;
     openReviewPage(record);
@@ -182,6 +275,8 @@
     app.legalTargets = [];
     app.lastEndGameState = { winnerColor, how };
 
+    persistCurrentGameSnapshot({ winnerColor, how });
+
     const popup = ensureEndGamePopup();
     const { yourMoves, maiaMoves } = countMovesBySide();
 
@@ -210,6 +305,7 @@
       await app.review.prepareReview(pgn, 0, false);
     }
 
+    persistCurrentGameSnapshot({ winnerColor, how });
     applyStatsToPopup(popup);
     popup.classList.remove("hidden");
   }
@@ -311,6 +407,7 @@
 
       app.maiaTurnFailed = false;
       app.lastMove = { from: move.from, to: move.to };
+      persistCurrentGameSnapshot();
       app.renderBoard();
       app.renderMoveBar();
       checkAndHandleGameOver();
@@ -338,6 +435,7 @@
         app.lastMove = { from: move.from, to: move.to };
         app.selectedSquare = null;
         app.legalTargets = [];
+        persistCurrentGameSnapshot();
         app.renderBoard();
         app.renderMoveBar();
 
@@ -365,12 +463,14 @@
   function resignGame() {
     if (app.isGameOver) return;
     const winnerColor = app.playerColor === "w" ? "b" : "w";
+    persistCurrentGameSnapshot({ winnerColor, how: "resign" });
     app.renderBoard();
     endGame(winnerColor, "resign");
   }
 
   function drawGame() {
     if (app.isGameOver) return;
+    persistCurrentGameSnapshot({ winnerColor: "draw", how: "draw" });
     app.renderBoard();
     endGame("draw", "draw");
   }
@@ -379,7 +479,9 @@
     endGame,
     checkAndHandleGameOver,
     startNewGameFromEndgame,
-    reviewGameFromEndgame
+    reviewGameFromEndgame,
+    saveCurrentGame: persistCurrentGameSnapshot,
+    getSavedGames: readSavedGamesList
   };
   window.endGame = endGame;
 
@@ -388,7 +490,9 @@
     runMaiaTurn,
     handleSquareClick,
     resignGame,
-    drawGame
+    drawGame,
+    saveCurrentGame: persistCurrentGameSnapshot,
+    getSavedGames: readSavedGamesList
   };
 
   window.buttonResign = resignGame;
