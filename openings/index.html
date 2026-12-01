@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
   <title>Openings — NewChess</title>
   <link rel="stylesheet" href="../src/base.css" />
-  <link rel="stylesheet" href="./openings.css?v=4" />
+  <link rel="stylesheet" href="./openings.css?v=5" />
 </head>
 <body data-mode="openings" data-root="../">
   <div class="app-shell">
@@ -17,6 +17,16 @@
         <a href="../play/index.html" class="btn">Chess</a>
         <a href="../puzzle/index.html" class="btn">Puzzle</a>
         <a href="./index.html" class="btn active" aria-current="page">Openings</a>
+      </div>
+      <div id="op-next-motif-bar" class="op-next-motif-bar" hidden aria-live="polite">
+        <div class="op-motif-line">
+          <span class="op-motif-prefix">Pros:</span>
+          <span id="op-next-pros" class="op-motif-pros-val">None identified</span>
+        </div>
+        <div class="op-motif-line">
+          <span class="op-motif-prefix">Cons:</span>
+          <span id="op-next-cons" class="op-motif-cons-val">None identified</span>
+        </div>
       </div>
       <div class="status-banner" id="status-banner">Loading opening lines...</div>
     </div>
@@ -112,6 +122,6 @@
   </div>
 
   <script src="../src/chess.min.js"></script>
-  <script src="./openings.js?v=4"></script>
+  <script src="./openings.js?v=5"></script>
 </body>
 </html>

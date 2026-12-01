@@ -52,6 +52,10 @@
   const breadcrumbEl = document.getElementById("op-breadcrumb");
   const searchInputEl = document.getElementById("op-search-input");
 
+  const nextMotifBarEl = document.getElementById("op-next-motif-bar");
+  const nextProsEl = document.getElementById("op-next-pros");
+  const nextConsEl = document.getElementById("op-next-cons");
+
   const trainerEl = document.getElementById("op-trainer");
   const boardFrameEl = document.getElementById("op-board-frame");
   const trainerBoardEl = document.getElementById("board");
@@ -502,6 +506,113 @@
     }
   }
 
+  function evaluateNextMoveMotifs(game, nextMove) {
+    const pros = [];
+    const cons = [];
+    const ChessCtor = getChessConstructor();
+    if (!game || !nextMove || !ChessCtor) {
+      return { pros, cons };
+    }
+
+    const preview = new ChessCtor(game.fen());
+    const applied = preview.move({
+      from: nextMove.from,
+      to: nextMove.to,
+      promotion: nextMove.promotion || "q"
+    });
+    if (!applied) return { pros, cons };
+
+    const moverColor = applied.color;
+    const oppColor = moverColor === "w" ? "b" : "w";
+
+    const oppMoves = preview.moves({ verbose: true });
+    const destAttackedByOpp = oppMoves.some(
+      (m) => m.color === oppColor && m.to === applied.to
+    );
+
+    if (preview.in_check()) {
+      pros.push("Gives check");
+    }
+
+    if (applied.captured) {
+      const capVal = PIECE_VALUES[applied.captured] || 0;
+      const movVal = PIECE_VALUES[applied.piece] || 0;
+      if (capVal > movVal) {
+        pros.push("Wins material");
+      } else if (capVal === movVal) {
+        if (destAttackedByOpp) {
+          cons.push("Contested trade");
+        } else {
+          pros.push("Clean trade");
+        }
+      } else {
+        cons.push("Loses material");
+      }
+    } else if (destAttackedByOpp) {
+      cons.push("Hangs piece / square");
+    }
+
+    if (applied.flags && (applied.flags.includes("k") || applied.flags.includes("q"))) {
+      pros.push("Castles king");
+    }
+
+    const centerSqs = ["d4", "e4", "d5", "e5"];
+    if (centerSqs.includes(applied.to)) {
+      if (destAttackedByOpp && !applied.captured) {
+        cons.push("Exposed center");
+      } else {
+        pros.push("Centralizes");
+      }
+    }
+
+    if (
+      (applied.piece === "n" || applied.piece === "b") &&
+      /^[1278]$/.test(applied.from[1]) &&
+      !/^[18]$/.test(applied.to[1])
+    ) {
+      pros.push("Develops piece");
+    }
+
+    const moverFollowUps = oppMoves.filter(
+      (m) => m.color === moverColor && m.from === applied.to
+    );
+    const highValueTargets = moverFollowUps.filter(
+      (m) => m.captured && (PIECE_VALUES[m.captured] || 0) >= 3
+    );
+    if (highValueTargets.length >= 2) {
+      pros.push("Forks targets");
+    }
+
+    return {
+      pros: Array.from(new Set(pros)),
+      cons: Array.from(new Set(cons))
+    };
+  }
+
+  function renderNextMoveMotifs() {
+    if (!nextMotifBarEl || !nextProsEl || !nextConsEl) return;
+
+    if (!activeLine || !trainerGame) {
+      nextMotifBarEl.hidden = true;
+      return;
+    }
+
+    nextMotifBarEl.hidden = false;
+    const nextMove = trainerPly < trainerMoves.length ? trainerMoves[trainerPly] : null;
+
+    if (!nextMove) {
+      nextProsEl.textContent = "Line complete";
+      nextConsEl.textContent = "None identified";
+      return;
+    }
+
+    const { pros, cons } = evaluateNextMoveMotifs(trainerGame, nextMove);
+    nextProsEl.textContent = pros.length
+      ? `${pros.join(", ")} (${nextMove.san})`
+      : `None identified (${nextMove.san})`;
+    nextConsEl.textContent = cons.length ? cons.join(", ") : "None identified";
+  }
+
   function detectFallbackMotifs(game, lastMove) {
     const motifs = [];
     if (!game) return motifs;
@@ -825,6 +936,8 @@
       masterBtnEl.textContent = done ? "Mastered ✓" : "Mark Mastered";
       masterBtnEl.classList.toggle("active", done);
     }
+
+    renderNextMoveMotifs();
   }
 
   function syncTrainerStep(targetPly, allowMaiaAuto = true) {
@@ -886,6 +999,7 @@
     if (trainerEl) trainerEl.hidden = true;
     if (browserViewEl) browserViewEl.hidden = false;
     syncUrlWithOpening(null);
+    renderNextMoveMotifs();
     renderView();
   }
 

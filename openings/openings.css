@@ -15,6 +15,13 @@ body{padding:env(safe-area-inset-top) env(safe-area-inset-right) calc(28px + env
 .btn.active{background:#3b3f48;border-color:#6e7685;color:#ffffff}
 .btn-wide{width:100%}
 
+.op-next-motif-bar{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px 10px;border:1px solid #343841;border-radius:8px;background:#17181b;font-size:13px;font-weight:700;line-height:1.35;text-align:center}
+.op-next-motif-bar[hidden]{display:none}
+.op-motif-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px}
+.op-motif-prefix{color:#dce0e8}
+.op-motif-pros-val{color:#4cd97b}
+.op-motif-cons-val{color:#ff6b6b}
+
 .status-banner{min-height:34px;display:flex;align-items:center;justify-content:center;text-align:center;padding:6px 10px;border:1px solid #353942;border-radius:8px;background:#212329;font-size:13px;font-weight:600;color:#dce0e8}
 
 .player-row{display:flex;align-items:center;justify-content:space-between;padding:4px 2px;font-size:13px;font-weight:600;color:#c9cfd9}
