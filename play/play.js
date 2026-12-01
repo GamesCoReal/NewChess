@@ -696,3 +696,4 @@
   if (app.mode === "chess" && app.game.turn() !== app.playerColor) {
     runMaiaTurn();
   }
+})(window.ChessApp);
