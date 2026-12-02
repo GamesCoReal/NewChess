@@ -125,7 +125,7 @@
 
   function pieceImgUrl(color, type) {
     const root = getRootPrefix();
-    return `${root}assets/pieces/${color}${String(type || "p").toLowerCase()}.png`;
+    return `${root}assets/visuals/pieces/${color}${String(type || "p").toLowerCase()}.png`;
   }
 
   function renderStatusBanner(extraText = "") {
