@@ -1,531 +1,520 @@
-(function (app) {
+(function () {
+  "use strict";
+
+  const app = window.NewChessApp;
   if (!app) return;
 
-  // =========================================================================
-  // REVIEW THRESHOLDS (percentage points of win-chance delta: after - before)
-  // =========================================================================
-  const REVIEW_THRESHOLDS = {
-    blunderPct: -20,
-    mistakePct: -10,
-    missPct: -4,
-    inaccuracyPct: -3,
-    greatPct: 3,
-    excellentPct: 8,
-    brilliantPct: 12,
-    lowProbMax: 0.05,
-    bookMaxPly: 8,
-    sfDepth: 12
-  };
+  const SAVED_GAMES_KEY = "newchess_saved_games_v1";
+  const LEGACY_SAVED_GAMES_KEY = "chess_saved_games";
+  const GAMES_UPDATED_EVENT = "newchess:games-updated";
 
   const NEUTRAL_MOTIF_IDS = new Set([
-    "stalemate",
-    "insufficient_material"
+    "neutral",
+    "quiet",
+    "normal",
+    "book",
+    "standard",
+    "none"
   ]);
 
   const NEGATIVE_MOTIF_IDS = new Set([
     "hangs",
-    "loses_castling",
-    "bishop_pair_lost",
-    "bad_bishop",
-    "knight_on_rim",
-    "iqp_self",
-    "hanging_pawns_self",
-    "color_complex_self",
-    "doubled_pawns_self",
-    "backward_pawn_self",
-    "isolated_pawn",
-    "trades_when_behind"
+    "blunder",
+    "mistake",
+    "inaccuracy",
+    "exposed_king",
+    "weak_king",
+    "trapped",
+    "overloaded",
+    "pinned_piece",
+    "loose_piece",
+    "bad_trade"
   ]);
 
+  const PIECE_VALUES = {
+    p: 1,
+    n: 3,
+    b: 3,
+    r: 5,
+    q: 9,
+    k: 0
+  };
+
+  let openingEntries = [];
+  let openingExactMap = new Map();
+  let openingsLoaded = false;
+  let openingsLoadPromise = null;
+  let activeReviewedGameId = null;
+  let reviewSessionToken = 0;
+
+  let maiaEngine = null;
   let maiaInitPromise = null;
-  let maiaReady = false;
-  let maiaDataDir = null;
+  let stockfishWorker = null;
+  let stockfishInitPromise = null;
 
-  let sfWorker = null;
-  let sfReady = false;
-  let sfInitPromise = null;
-  let sfUsingEvaluator = false;
-  let sfQueue = Promise.resolve();
-
-  let motifModulePromise = null;
-  let motifAnalysisToken = 0;
+  app.review = app.review || {
+    active: false,
+    preparing: false,
+    pgn: "",
+    fens: [],
+    moves: [],
+    moveMotifs: [],
+    index: 0,
+    orientation: "w",
+    evals: [],
+    maiaByPly: [],
+    sfByPly: [],
+    prepareReview: null,
+    stepTo: null
+  };
 
   function getRootPrefix() {
-    if (typeof app.rootPrefix === "string" && app.rootPrefix.length > 0) {
-      return app.rootPrefix;
-    }
-    const path = window.location.pathname || "/";
-    if (path.includes("/review/") || path.includes("/play/") || path.includes("/puzzle/") || path.includes("/openings/")) {
+    const path = window.location.pathname || "";
+    if (path.includes("/review/") || path.endsWith("/review")) {
       return "../";
     }
     return "./";
   }
 
-  // =========================================================================
-  // MAIA INTEGRATION (engines/maia3/data/)
-  // =========================================================================
-  function getMaiaDataCandidates() {
+  function pieceAssetUrl(color, type) {
     const root = getRootPrefix();
-    const candidates = [
-      `${root}engines/maia3/data/`,
-      `./engines/maia3/data/`,
-      `../engines/maia3/data/`,
-      `/NewChess/engines/maia3/data/`,
-      `${root}data/`
-    ];
-    return Array.from(new Set(candidates));
+    const c = color === "w" ? "w" : "b";
+    const t = String(type || "p").toLowerCase();
+    return `${root}assets/pieces/${c}${t}.png`;
   }
 
-  async function tryLoadMaiaFromDir(tensorRef, engineRef, dir) {
-    const normalizedDir = dir.endsWith("/") ? dir : `${dir}/`;
-    const testUrl = `${normalizedDir}all_moves_maia3.json`;
-    const probe = await fetch(testUrl, { cache: "no-store" });
-    if (!probe.ok) {
-      throw new Error(`Missing Maia move table at ${testUrl} (${probe.status})`);
-    }
-    const contentType = (probe.headers.get("content-type") || "").toLowerCase();
-    if (contentType.includes("text/html")) {
-      throw new Error(`Received HTML instead of JSON from ${testUrl}`);
-    }
+  function squareToCoords(sq, orientation) {
+    if (!sq || typeof sq !== "string" || sq.length < 2) return null;
+    const fileIdx = "abcdefgh".indexOf(sq[0].toLowerCase());
+    const rankIdx = "12345678".indexOf(sq[1]);
+    if (fileIdx < 0 || rankIdx < 0) return null;
 
-    await tensorRef.initMoveTables(normalizedDir);
-    if (typeof engineRef.load === "function") {
-      try {
-        await engineRef.load(normalizedDir);
-      } catch {
-        await engineRef.load();
-      }
-    }
-    return normalizedDir;
-  }
-
-  async function ensureMaiaReady() {
-    if (maiaReady && window.engine) return true;
-    if (maiaInitPromise) return maiaInitPromise;
-
-    maiaInitPromise = (async () => {
-      try {
-        const tensorRef =
-          window.MaiaTensor || (typeof MaiaTensor !== "undefined" ? MaiaTensor : null);
-        const engineRef = window.engine || null;
-
-        if (!tensorRef || typeof tensorRef.initMoveTables !== "function") {
-          return false;
-        }
-        if (!engineRef || typeof engineRef.evaluate !== "function") {
-          return false;
-        }
-
-        const candidates = getMaiaDataCandidates();
-        let lastErr = null;
-
-        for (const dir of candidates) {
-          try {
-            maiaDataDir = await tryLoadMaiaFromDir(tensorRef, engineRef, dir);
-            maiaReady = true;
-            return true;
-          } catch (err) {
-            lastErr = err;
-          }
-        }
-
-        throw lastErr || new Error("No valid Maia data directory found.");
-      } catch (err) {
-        console.warn("Maia initialization skipped/failed in review:", err);
-        return false;
-      } finally {
-        maiaInitPromise = null;
-      }
-    })();
-
-    return maiaInitPromise;
-  }
-
-  async function evaluateMaiaFen(fen) {
-    const pos = new Chess(fen);
-    if (pos.game_over()) {
-      const mate = pos.in_checkmate();
-      const whiteWinProb = mate ? (pos.turn() === "b" ? 1 : 0) : 0.5;
-      const moverWinProb = pos.turn() === "w" ? whiteWinProb : 1 - whiteWinProb;
+    if (orientation === "b") {
       return {
-        whiteWinProb,
-        moverWinProb,
-        bestUci: null,
-        policy: {}
+        col: 7 - fileIdx,
+        row: rankIdx
       };
     }
-
-    const ready = await ensureMaiaReady();
-    if (!ready || !window.engine) {
-      return {
-        whiteWinProb: 0.5,
-        moverWinProb: 0.5,
-        bestUci: null,
-        policy: {}
-      };
-    }
-
-    const eloSelf = app.yourElo || 1000;
-    const eloOppo = app.maiaElo || 1000;
-    const res = await window.engine.evaluate(pos, eloSelf, eloOppo);
-    const turnWinProb = typeof res?.value === "number" ? res.value : 0.5;
-    const whiteWinProb = pos.turn() === "w" ? turnWinProb : 1 - turnWinProb;
-    const policy = res?.policy && typeof res.policy === "object" ? res.policy : {};
-    const bestUci = Object.keys(policy)[0] || null;
-
     return {
-      whiteWinProb,
-      moverWinProb: turnWinProb,
-      bestUci,
-      policy
+      col: fileIdx,
+      row: 7 - rankIdx
     };
   }
 
-  // =========================================================================
-  // STOCKFISH 19 INTEGRATION (engines/stockfish19/)
-  // =========================================================================
-  function getStockfishBaseDirs() {
-    return [
-      `${window.location.origin}/NewChess/engines/stockfish19/`
-    ];
-  }
-
-  function loadEvaluatorScriptIfNeeded() {
-    return new Promise(async (resolve) => {
-      if (
-        window.StockfishEvaluator ||
-        window.stockfishEvaluator ||
-        typeof window.evaluateStockfish === "function" ||
-        typeof window.evaluateFen === "function"
-      ) {
-        resolve(true);
-        return;
-      }
-
-      const dirs = getStockfishBaseDirs();
-      for (const dir of dirs) {
-        const srcUrl = `${dir}stockfish-evaluator.js`;
-        try {
-          const probe = await fetch(srcUrl, { cache: "no-store" });
-          if (!probe.ok) continue;
-          const ct = (probe.headers.get("content-type") || "").toLowerCase();
-          if (ct.includes("text/html")) continue;
-
-          const loaded = await new Promise((r) => {
-            const script = document.createElement("script");
-            script.src = srcUrl;
-            script.onload = () => r(true);
-            script.onerror = () => r(false);
-            document.head.appendChild(script);
-          });
-          if (loaded) {
-            resolve(true);
-            return;
-          }
-        } catch {
-          // Try next path
-        }
-      }
-
-      resolve(false);
-    });
-  }
-
-  function createEngineWorker(workerPath) {
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (worker) => {
-        if (settled) return;
-        settled = true;
-        resolve(worker || null);
-      };
-
-      try {
-        const w = new Worker(workerPath);
-        const timeout = setTimeout(() => {
-          try {
-            w.terminate();
-          } catch {}
-          finish(null);
-        }, 6000);
-
-        w.onmessage = (e) => {
-          const payload = e.data;
-          const line =
-            typeof payload === "string"
-              ? payload
-              : payload && typeof payload.line === "string"
-              ? payload.line
-              : "";
-          if (line.includes("uciok") || line.includes("readyok")) {
-            clearTimeout(timeout);
-            try {
-              w.postMessage("isready");
-            } catch {}
-            finish(w);
-          }
-        };
-
-        w.onerror = () => {
-          clearTimeout(timeout);
-          try {
-            w.terminate();
-          } catch {}
-          finish(null);
-        };
-
-        w.postMessage("uci");
-      } catch {
-        finish(null);
-      }
-    });
-  }
-
-  function ensureStockfishReady() {
-    if (sfReady && (sfWorker || sfUsingEvaluator)) return Promise.resolve(true);
-    if (sfInitPromise) return sfInitPromise;
-
-    sfInitPromise = (async () => {
-      await loadEvaluatorScriptIfNeeded();
-
-      const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
-      if (evalObj) {
-        try {
-          if (typeof evalObj.init === "function") await evalObj.init();
-          else if (typeof evalObj.load === "function") await evalObj.load();
-
-          if (
-            typeof evalObj.evaluate === "function" ||
-            typeof evalObj.analyze === "function" ||
-            typeof evalObj.evaluateFen === "function"
-          ) {
-            sfUsingEvaluator = true;
-            sfReady = true;
-            sfInitPromise = null;
-            return true;
-          }
-        } catch {
-          // Fall through to direct Worker initialization
-        }
-      }
-
-      const dirs = getStockfishBaseDirs();
-      const workerNames = [
-        "stockfish19-lite-single.js",
-        "stockfish19.js"
-      ];
-
-      for (const dir of dirs) {
-        for (const name of workerNames) {
-          const workerPath = `${dir}${name}`;
-          try {
-            const probe = await fetch(workerPath, { cache: "no-store" });
-            if (!probe.ok) continue;
-            const ct = (probe.headers.get("content-type") || "").toLowerCase();
-            if (ct.includes("text/html")) continue;
-
-            const w = await createEngineWorker(workerPath);
-            if (w) {
-              sfWorker = w;
-              sfUsingEvaluator = false;
-              sfReady = true;
-              sfInitPromise = null;
-              return true;
-            }
-          } catch {
-            // Try next candidate
-          }
-        }
-      }
-
-      sfInitPromise = null;
-      return false;
-    })();
-
-    return sfInitPromise;
-  }
-
-  function formatSfScore(turn, cp, mate) {
-    if (mate !== null && mate !== undefined) {
-      const whiteMate = turn === "w" ? mate : -mate;
-      const whiteWinPct = whiteMate > 0 ? 100 : 0;
-      const label = whiteMate > 0 ? `M${whiteMate}` : `-M${Math.abs(whiteMate)}`;
-      return { whiteWinPct, label };
+  function clearArrows() {
+    const svg = document.getElementById("arrow-overlay");
+    if (!svg) return;
+    while (svg.firstChild) {
+      svg.removeChild(svg.firstChild);
     }
-    const safeCp = typeof cp === "number" ? cp : 0;
-    const whiteCp = turn === "w" ? safeCp : -safeCp;
-    const whiteWinPct = 100 / (1 + Math.exp(-0.00368208 * whiteCp));
-    const pawns = (whiteCp / 100).toFixed(1);
-    const label = whiteCp > 0 ? `+${pawns}` : `${pawns}`;
-    return { whiteWinPct, label };
   }
 
-  function normalizeEvaluatorResult(turn, raw) {
-    if (!raw || typeof raw !== "object") return null;
-    const bestMove = raw.bestMove || raw.bestmove || raw.move || raw.pv?.[0] || null;
-    const mate = typeof raw.mate === "number" ? raw.mate : null;
+  function drawMoveArrow(fromSq, toSq, color = "#22c55e", opacity = 0.85) {
+    const svg = document.getElementById("arrow-overlay");
+    if (!svg || !fromSq || !toSq || fromSq === toSq) return;
 
-    if (typeof raw.whiteWinPct === "number") {
-      const label =
-        raw.label ||
-        formatSfScore(
-          "w",
-          typeof raw.whiteCp === "number" ? raw.whiteCp : 0,
-          mate
-        ).label;
-      return { whiteWinPct: raw.whiteWinPct, label, bestMove };
+    const from = squareToCoords(fromSq, app.review.orientation || "w");
+    const to = squareToCoords(toSq, app.review.orientation || "w");
+    if (!from || !to) return;
+
+    const cell = 100;
+    const x1 = from.col * cell + cell / 2;
+    const y1 = from.row * cell + cell / 2;
+    const x2 = to.col * cell + cell / 2;
+    const y2 = to.row * cell + cell / 2;
+
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) return;
+
+    const ux = dx / len;
+    const uy = dy / len;
+    const headLen = 28;
+    const shaftEndX = x2 - ux * (headLen * 0.75);
+    const shaftEndY = y2 - uy * (headLen * 0.75);
+
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    g.setAttribute("opacity", String(opacity));
+
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", String(x1));
+    line.setAttribute("y1", String(y1));
+    line.setAttribute("x2", String(shaftEndX));
+    line.setAttribute("y2", String(shaftEndY));
+    line.setAttribute("stroke", color);
+    line.setAttribute("stroke-width", "14");
+    line.setAttribute("stroke-linecap", "round");
+
+    const perpX = -uy;
+    const perpY = ux;
+    const halfWidth = 18;
+    const p1x = x2;
+    const p1y = y2;
+    const p2x = x2 - ux * headLen + perpX * halfWidth;
+    const p2y = y2 - uy * headLen + perpY * halfWidth;
+    const p3x = x2 - ux * headLen - perpX * halfWidth;
+    const p3y = y2 - uy * headLen - perpY * halfWidth;
+
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+    poly.setAttribute("points", `${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y}`);
+    poly.setAttribute("fill", color);
+
+    g.appendChild(line);
+    g.appendChild(poly);
+    svg.appendChild(g);
+  }
+
+  function getActiveFen() {
+    const idx = app.review.index || 0;
+    if (Array.isArray(app.review.fens) && app.review.fens[idx]) {
+      return app.review.fens[idx];
+    }
+    return app.state?.fen || new Chess().fen();
+  }
+
+  function getLastMoveForStep(stepIndex) {
+    if (!Array.isArray(app.review.moves) || stepIndex <= 0) return null;
+    const mv = app.review.moves[stepIndex - 1];
+    if (!mv) return null;
+    if (typeof mv === "string") {
+      if (mv.length >= 4) {
+        return {
+          from: mv.slice(0, 2),
+          to: mv.slice(2, 4),
+          promotion: mv[4] || undefined,
+          san: mv
+        };
+      }
+      return null;
+    }
+    return mv;
+  }
+
+  function renderCapturedPieces(fen) {
+    const topEl = document.getElementById("top-captured");
+    const bottomEl = document.getElementById("bottom-captured");
+    if (!topEl || !bottomEl) return;
+
+    const startCounts = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+    const boardCounts = {
+      w: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+      b: { p: 0, n: 0, b: 0, r: 0, q: 0 }
+    };
+
+    const g = new Chess();
+    if (!fen || !g.load(fen)) return;
+
+    const board = g.board();
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const piece = board[r][c];
+        if (piece && boardCounts[piece.color] && piece.type in boardCounts[piece.color]) {
+          boardCounts[piece.color][piece.type] += 1;
+        }
+      }
     }
 
-    const cp =
-      typeof raw.cp === "number"
-        ? raw.cp
-        : typeof raw.score === "number"
-        ? raw.score
-        : typeof raw.eval === "number"
-        ? Math.round(raw.eval * 100)
-        : 0;
-    const formatted = formatSfScore(turn, cp, mate);
-    return { ...formatted, bestMove };
+    const missingByWhite = [];
+    const missingByBlack = [];
+    for (const type of ["q", "r", "b", "n", "p"]) {
+      const lostByWhite = Math.max(0, startCounts[type] - boardCounts.w[type]);
+      const lostByBlack = Math.max(0, startCounts[type] - boardCounts.b[type]);
+      for (let i = 0; i < lostByBlack; i++) missingByWhite.push({ color: "b", type });
+      for (let i = 0; i < lostByWhite; i++) missingByBlack.push({ color: "w", type });
+    }
+
+    const isFlipped = app.review.orientation === "b";
+    const topList = isFlipped ? missingByWhite : missingByBlack;
+    const bottomList = isFlipped ? missingByBlack : missingByWhite;
+
+    const fillContainer = (el, list) => {
+      el.replaceChildren();
+      for (const item of list) {
+        const img = document.createElement("img");
+        img.className = "cap-piece";
+        img.src = pieceAssetUrl(item.color, item.type);
+        img.alt = `${item.color === "w" ? "White" : "Black"} ${item.type}`;
+        el.appendChild(img);
+      }
+    };
+
+    fillContainer(topEl, topList);
+    fillContainer(bottomEl, bottomList);
   }
 
-  function evaluateStockfishFen(fen, depth = REVIEW_THRESHOLDS.sfDepth) {
-    const task = sfQueue.then(
-      () =>
-        new Promise(async (resolve) => {
-          const ok = await ensureStockfishReady();
-          if (!ok) {
-            resolve(null);
-            return;
-          }
+  function renderEvalBar(cpOrMate) {
+    const barEl = document.getElementById("eval-bar-white");
+    const scoreEl = document.getElementById("eval-score");
+    if (!barEl || !scoreEl) return;
 
-          const pos = new Chess(fen);
-          if (pos.game_over()) {
-            if (pos.in_checkmate()) {
-              const whiteWins = pos.turn() === "b";
-              resolve({
-                whiteWinPct: whiteWins ? 100 : 0,
-                label: whiteWins ? "M0" : "-M0",
-                bestMove: null
-              });
-            } else {
-              resolve({ whiteWinPct: 50, label: "0.0", bestMove: null });
-            }
-            return;
-          }
+    let whitePct = 50;
+    let label = "0.0";
 
-          const turn = pos.turn();
-          const evalObj = window.StockfishEvaluator || window.stockfishEvaluator || null;
+    if (cpOrMate && typeof cpOrMate === "object") {
+      if (cpOrMate.mate != null) {
+        const m = Number(cpOrMate.mate);
+        whitePct = m > 0 ? 100 : 0;
+        label = `M${Math.abs(m)}`;
+      } else if (cpOrMate.cp != null) {
+        const cp = Number(cpOrMate.cp);
+        const clamped = Math.max(-1000, Math.min(1000, cp));
+        whitePct = 50 + 50 * (2 / (1 + Math.exp(-0.004 * clamped)) - 1);
+        const pawns = cp / 100;
+        label = `${pawns > 0 ? "+" : ""}${pawns.toFixed(1)}`;
+      }
+    } else if (typeof cpOrMate === "number" && Number.isFinite(cpOrMate)) {
+      const clamped = Math.max(-1000, Math.min(1000, cpOrMate));
+      whitePct = 50 + 50 * (2 / (1 + Math.exp(-0.004 * clamped)) - 1);
+      const pawns = cpOrMate / 100;
+      label = `${pawns > 0 ? "+" : ""}${pawns.toFixed(1)}`;
+    }
 
-          if (sfUsingEvaluator && evalObj) {
-            try {
-              const raw =
-                typeof evalObj.evaluate === "function"
-                  ? await evalObj.evaluate(fen, depth)
-                  : typeof evalObj.analyze === "function"
-                  ? await evalObj.analyze(fen, depth)
-                  : typeof evalObj.evaluateFen === "function"
-                  ? await evalObj.evaluateFen(fen, depth)
-                  : null;
-
-              const normalized = normalizeEvaluatorResult(turn, raw);
-              if (normalized) {
-                resolve(normalized);
-                return;
-              }
-            } catch {
-              // Fall through to worker if evaluator call errors
-            }
-          }
-
-          if (!sfWorker) {
-            resolve(null);
-            return;
-          }
-
-          let latestCp = 0;
-          let latestMate = null;
-          let finished = false;
-
-          const done = (result) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(searchTimeout);
-            sfWorker.removeEventListener("message", onMsg);
-            resolve(result);
-          };
-
-          const searchTimeout = setTimeout(() => {
-            const formatted = formatSfScore(turn, latestCp, latestMate);
-            done({ ...formatted, bestMove: null });
-          }, 8000);
-
-          const onMsg = (e) => {
-            const payload = e.data;
-            const line =
-              typeof payload === "string"
-                ? payload
-                : payload && typeof payload.line === "string"
-                ? payload.line
-                : "";
-            const mateMatch = line.match(/score mate (-?\d+)/);
-            const cpMatch = line.match(/score cp (-?\d+)/);
-
-            if (mateMatch) {
-              latestMate = parseInt(mateMatch[1], 10);
-              latestCp = null;
-            } else if (cpMatch) {
-              latestCp = parseInt(cpMatch[1], 10);
-              latestMate = null;
-            }
-
-            if (line.startsWith("bestmove")) {
-              const bestMatch = line.match(/^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
-              const bestMove = bestMatch ? bestMatch[1] : null;
-              const formatted = formatSfScore(turn, latestCp, latestMate);
-              done({ ...formatted, bestMove });
-            }
-          };
-
-          sfWorker.addEventListener("message", onMsg);
-          sfWorker.postMessage("ucinewgame");
-          sfWorker.postMessage(`position fen ${fen}`);
-          sfWorker.postMessage(`go depth ${depth}`);
-        })
-    );
-
-    sfQueue = task.catch(() => {});
-    return task;
+    barEl.style.width = `${whitePct.toFixed(1)}%`;
+    scoreEl.textContent = label;
   }
 
-  // =========================================================================
-  // MOTIF DETECTOR INTEGRATION (engines/motifs/motif-detector.mjs)
-  // =========================================================================
-  function loadMotifModule() {
-    if (!motifModulePromise) {
-      const root = getRootPrefix();
-      motifModulePromise = import(`${root}engines/motifs/motif-detector.mjs?v=1`).catch((err) => {
-        motifModulePromise = null;
-        throw err;
+  app.renderBoard = function renderBoard() {
+    const boardEl = document.getElementById("board");
+    if (!boardEl) return;
+
+    const fen = getActiveFen();
+    const g = new Chess();
+    if (fen) g.load(fen);
+
+    const orientation = app.review.orientation === "b" ? "b" : "w";
+    const lastMove = getLastMoveForStep(app.review.index || 0);
+    const boardGrid = g.board();
+
+    boardEl.replaceChildren();
+    clearArrows();
+
+    const files = orientation === "b" ? "hgfedcba" : "abcdefgh";
+    const ranks = orientation === "b" ? "12345678" : "87654321";
+
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const sqName = `${files[c]}${ranks[r]}`;
+        const boardRow = orientation === "b" ? 7 - r : r;
+        const boardCol = orientation === "b" ? 7 - c : c;
+        const piece = boardGrid[boardRow][boardCol];
+
+        const sqEl = document.createElement("div");
+        const isDark = (r + c) % 2 === 1;
+        sqEl.className = `square ${isDark ? "dark" : "light"}`;
+        sqEl.dataset.square = sqName;
+
+        if (lastMove && (lastMove.from === sqName || lastMove.to === sqName)) {
+          sqEl.classList.add("last-move");
+        }
+
+        if (c === 0) {
+          const rankLbl = document.createElement("span");
+          rankLbl.className = "coord-label coord-rank";
+          rankLbl.textContent = ranks[r];
+          sqEl.appendChild(rankLbl);
+        }
+        if (r === 7) {
+          const fileLbl = document.createElement("span");
+          fileLbl.className = "coord-label coord-file";
+          fileLbl.textContent = files[c];
+          sqEl.appendChild(fileLbl);
+        }
+
+        if (piece) {
+          const img = document.createElement("img");
+          img.className = "piece-img";
+          img.src = pieceAssetUrl(piece.color, piece.type);
+          img.alt = `${piece.color === "w" ? "White" : "Black"} ${piece.type}`;
+          sqEl.appendChild(img);
+        }
+
+        boardEl.appendChild(sqEl);
+      }
+    }
+
+    const topName = document.getElementById("top-name");
+    const bottomName = document.getElementById("bottom-name");
+    if (topName && bottomName) {
+      if (orientation === "b") {
+        topName.textContent = "White";
+        bottomName.textContent = "Black";
+      } else {
+        topName.textContent = "Black";
+        bottomName.textContent = "White";
+      }
+    }
+
+    renderCapturedPieces(fen);
+
+    const stepIdx = app.review.index || 0;
+    const totalMoves = Array.isArray(app.review.moves) ? app.review.moves.length : 0;
+    const stepEl = document.getElementById("step-readout");
+    if (stepEl) {
+      stepEl.textContent = stepIdx === 0 ? `Start (0 / ${totalMoves})` : `Move ${stepIdx} / ${totalMoves}`;
+    }
+
+    const prevBtn = document.getElementById("prev-btn");
+    const nextBtn = document.getElementById("next-btn");
+    if (prevBtn) prevBtn.disabled = stepIdx <= 0;
+    if (nextBtn) nextBtn.disabled = stepIdx >= totalMoves;
+
+    if (Array.isArray(app.review.evals) && app.review.evals[stepIdx] != null) {
+      renderEvalBar(app.review.evals[stepIdx]);
+    }
+  };
+
+  app.renderMoveBar = function renderMoveBar() {
+    const barEl = document.getElementById("move-bar");
+    if (!barEl) return;
+
+    const moves = Array.isArray(app.review.moves) ? app.review.moves : [];
+    const currentIdx = app.review.index || 0;
+
+    barEl.replaceChildren();
+
+    const startBtn = document.createElement("button");
+    startBtn.type = "button";
+    startBtn.className = `mv-token${currentIdx === 0 ? " is-current" : ""}`;
+    startBtn.textContent = "Start";
+    startBtn.addEventListener("click", () => {
+      if (typeof app.review.stepTo === "function") app.review.stepTo(0);
+    });
+    barEl.appendChild(startBtn);
+
+    moves.forEach((mv, i) => {
+      const ply = i + 1;
+      const moveNum = Math.floor(i / 2) + 1;
+      const isWhite = i % 2 === 0;
+      const san =
+        typeof mv === "string"
+          ? mv
+          : mv?.san || `${mv?.from || ""}${mv?.to || ""}`;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `mv-token${currentIdx === ply ? " is-current" : ""}`;
+      btn.textContent = isWhite ? `${moveNum}. ${san}` : san;
+      btn.addEventListener("click", () => {
+        if (typeof app.review.stepTo === "function") app.review.stepTo(ply);
       });
+      barEl.appendChild(btn);
+
+      if (currentIdx === ply) {
+        btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+      }
+    });
+  };
+
+  function uciToMoveObj(uci, fen) {
+    if (!uci || typeof uci !== "string" || uci.length < 4) return null;
+    const from = uci.slice(0, 2).toLowerCase();
+    const to = uci.slice(2, 4).toLowerCase();
+    const promotion = uci.length > 4 ? uci[4].toLowerCase() : undefined;
+
+    let san = uci;
+    if (fen) {
+      const g = new Chess();
+      if (g.load(fen)) {
+        const mv = g.move({ from, to, ...(promotion ? { promotion } : {}) });
+        if (mv && mv.san) san = mv.san;
+      }
     }
-    return motifModulePromise;
+
+    return { from, to, promotion, san, uci };
   }
 
-  async function detectMoveMotifs(fen, uci) {
-    if (!fen || !uci) return [];
-    try {
-      const mod = await loadMotifModule();
-      if (typeof mod.analyzeMove === "function") {
-        const res = await mod.analyzeMove(fen, uci);
-        if (res && !res.error && Array.isArray(res.motifs)) {
-          return res.motifs;
+  function renderCandidatePills(containerId, items, arrowColor) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.replaceChildren();
+
+    const fen = getActiveFen();
+    (items || []).slice(0, 4).forEach((item, idx) => {
+      const uci = typeof item === "string" ? item : item?.uci || item?.move;
+      if (!uci) return;
+      const moveObj = uciToMoveObj(uci, fen);
+      const pctText =
+        item && typeof item.prob === "number"
+          ? ` ${(item.prob * 100).toFixed(0)}%`
+          : "";
+
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = `cand-pill${idx === 0 ? " is-active" : ""}`;
+      pill.textContent = `${moveObj ? moveObj.san : uci}${pctText}`;
+      pill.addEventListener("click", () => {
+        container.querySelectorAll(".cand-pill").forEach((el) => el.classList.remove("is-active"));
+        pill.classList.add("is-active");
+        clearArrows();
+        if (moveObj) drawMoveArrow(moveObj.from, moveObj.to, arrowColor, 0.9);
+      });
+      container.appendChild(pill);
+    });
+  }
+
+  function computeBasicMoveMotifs(beforeFen, afterFen, moveObj) {
+    const motifs = [];
+    if (!beforeFen || !afterFen || !moveObj) return motifs;
+
+    const beforeG = new Chess();
+    const afterG = new Chess();
+    if (!beforeG.load(beforeFen) || !afterG.load(afterFen)) return motifs;
+
+    if (moveObj.captured) {
+      const capVal = PIECE_VALUES[moveObj.captured] || 0;
+      if (capVal >= 3) {
+        motifs.push({ id: "good_capture", label: `Wins ${moveObj.captured.toUpperCase()}` });
+      } else if (capVal > 0) {
+        motifs.push({ id: "capture", label: "Captures pawn" });
+      }
+    }
+
+    if (afterG.in_check()) {
+      motifs.push({ id: "check", label: "Gives check" });
+    }
+
+    if (afterG.in_checkmate()) {
+      motifs.push({ id: "checkmate", label: "Checkmate" });
+    }
+
+    const movedColor = moveObj.color || (beforeG.turn() === "w" ? "w" : "b");
+    const enemyColor = movedColor === "w" ? "b" : "w";
+    const grid = afterG.board();
+
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const p = grid[r][c];
+        if (!p || p.color !== movedColor || p.type === "k") continue;
+        const sq = `${"abcdefgh"[c]}${8 - r}`;
+        const attackedByEnemy = afterG.in_check() ? false : isSquareAttackedBy(afterG, sq, enemyColor);
+        const defendedByAlly = isSquareAttackedBy(afterG, sq, movedColor);
+        if (attackedByEnemy && !defendedByAlly) {
+          motifs.push({
+            id: "hangs",
+            label: `Hangs ${p.type.toUpperCase()} on ${sq}`,
+            phrase: `${p.type.toUpperCase()} on ${sq}`
+          });
         }
       }
-      return [];
-    } catch (err) {
-      console.warn("Motif detection skipped/failed:", err);
-      return [];
     }
+
+    return motifs;
+  }
+
+  function isSquareAttackedBy(chessInstance, targetSq, attackerColor) {
+    const origTurn = chessInstance.turn();
+    const fenParts = chessInstance.fen().split(" ");
+    fenParts[1] = attackerColor;
+    fenParts[3] = "-";
+    const probe = new Chess();
+    if (!probe.load(fenParts.join(" "))) return false;
+    const moves = probe.moves({ verbose: true });
+    const hit = moves.some((m) => m.to === targetSq);
+    if (origTurn) {
+      // probe is a scratch instance
+    }
+    return hit;
   }
 
   function renderMotifPanel(motifs, statusText = "") {
@@ -537,13 +526,22 @@
     const consLine = document.createElement("div");
     consLine.className = "review-insight-con";
 
+    const currentStep = app.review?.index || 0;
+    const stepMotifs =
+      currentStep > 0 && Array.isArray(app.review?.moveMotifs?.[currentStep - 1])
+        ? app.review.moveMotifs[currentStep - 1]
+        : motifs;
+
     if (statusText) {
       prosLine.textContent = `Pros: ${statusText}`;
       consLine.textContent = `Cons: ${statusText}`;
-    } else if (Array.isArray(motifs) && motifs.length > 0) {
+    } else if (currentStep === 0) {
+      prosLine.textContent = "Pros: None identified";
+      consLine.textContent = "Cons: None identified";
+    } else if (Array.isArray(stepMotifs) && stepMotifs.length > 0) {
       const pros = [];
       const cons = [];
-      for (const motif of motifs) {
+      for (const motif of stepMotifs) {
         if (!motif || NEUTRAL_MOTIF_IDS.has(motif.id)) continue;
         const label =
           motif.id === "hangs"
@@ -563,588 +561,609 @@
       consLine.textContent = "Cons: None identified";
     }
 
-    panel.replaceChildren(prosLine, consLine);
+    const children = [prosLine, consLine];
+    const openingNote = evaluateOpeningProgression(currentStep);
+    if (openingNote) {
+      const opEl = document.createElement("div");
+      opEl.className = "review-insight-opening";
+      opEl.textContent = openingNote;
+      children.push(opEl);
+    }
+
+    panel.replaceChildren(...children);
     panel.classList.remove("hidden");
   }
 
-  // =========================================================================
-  // EVAL BAR, ARROWS (RED = STOCKFISH, BLUE = MAIA) & RATING BADGE
-  // =========================================================================
-  function updateEvalBarsDisplay(maiaWhiteWinProb, sfInfo) {
-    const playerIsBottom = app.isFlipped ? app.playerColor === "b" : app.playerColor === "w";
-    const bottomSideIsWhite = playerIsBottom;
-
-    const maiaFill = document.getElementById("maia-eval-fill");
-    const maiaScore = document.getElementById("maia-eval-score");
-    if (maiaFill && maiaScore && typeof maiaWhiteWinProb === "number") {
-      const whitePct = Math.max(0, Math.min(100, maiaWhiteWinProb * 100));
-      const fillPct = bottomSideIsWhite ? whitePct : 100 - whitePct;
-      maiaFill.style.height = `${fillPct.toFixed(1)}%`;
-      maiaScore.textContent = `${Math.round(whitePct)}%`;
+  function tokenizeOpeningUci(pgnOrUci) {
+    if (!pgnOrUci) return [];
+    const tokens = String(pgnOrUci)
+      .replace(/\d+\.(\.\.)?/g, " ")
+      .replace(/\{[^}]*\}/g, " ")
+      .replace(/[!?+#]+/g, "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const g = new Chess();
+    const ucis = [];
+    for (const tok of tokens) {
+      let mv = null;
+      if (/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(tok)) {
+        mv = g.move({
+          from: tok.slice(0, 2).toLowerCase(),
+          to: tok.slice(2, 4).toLowerCase(),
+          ...(tok[4] ? { promotion: tok[4].toLowerCase() } : {})
+        });
+      } else {
+        mv = g.move(tok, { sloppy: true });
+      }
+      if (!mv) return null;
+      ucis.push(mv.from + mv.to + (mv.promotion || ""));
     }
-
-    const sfFill = document.getElementById("sf-eval-fill");
-    const sfScore = document.getElementById("sf-eval-score");
-    if (sfFill && sfScore && sfInfo) {
-      const fillPct = bottomSideIsWhite ? sfInfo.whiteWinPct : 100 - sfInfo.whiteWinPct;
-      sfFill.style.height = `${Math.max(0, Math.min(100, fillPct)).toFixed(1)}%`;
-      sfScore.textContent = sfInfo.label;
-    }
-
-    const replayBar = document.getElementById("replay-eval-bar");
-    const replayScore = document.getElementById("replay-eval-score");
-    if (replayBar && sfInfo) {
-      const whitePct = Math.round(Math.max(0, Math.min(100, sfInfo.whiteWinPct)));
-      const whiteEl = replayBar.querySelector(".eval-bar-white");
-      const blackEl = replayBar.querySelector(".eval-bar-black");
-      if (whiteEl) whiteEl.style.flexBasis = `${whitePct}%`;
-      if (blackEl) blackEl.style.flexBasis = `${100 - whitePct}%`;
-      if (replayScore) replayScore.textContent = sfInfo.label;
-    }
+    return ucis;
   }
 
-  function renderRatingBadge(square, ratingKey) {
-    app.activeRating = square && ratingKey ? { square, key: ratingKey } : null;
+  function parseOpeningsTsvRows(tsvText) {
+    const lines = String(tsvText || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter(Boolean);
+    if (!lines.length) return [];
+    const header = lines.shift().split("\t").map((c) => c.trim().toLowerCase());
+    const ecoIdx = header.indexOf("eco");
+    const nameIdx = header.indexOf("name");
+    const pgnIdx = header.indexOf("pgn");
+    if (ecoIdx < 0 || nameIdx < 0 || pgnIdx < 0) return [];
 
-    const rowSlot = document.getElementById("review-move-rating");
-    if (rowSlot) {
-      rowSlot.innerHTML = "";
-      if (ratingKey) {
-        const img = document.createElement("img");
-        img.src = `${app.RATING_PATH}/${app.getRatingFilename(ratingKey)}`;
-        img.alt = ratingKey;
-        rowSlot.appendChild(img);
-      }
-    }
-  }
-
-  function injectArrowStylesIfNeeded() {
-    if (document.getElementById("newchess-review-arrow-style")) return;
-    const style = document.createElement("style");
-    style.id = "newchess-review-arrow-style";
-    style.textContent = `
-      .best-move-arrow.sf-arrow {
-        stroke: #e53935;
-        fill: #e53935;
-        opacity: 0.9;
-      }
-      .best-move-arrow.maia-arrow {
-        stroke: #1e88e5;
-        fill: #1e88e5;
-        opacity: 0.88;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
-  function applyBestMoveArrows(maiaUci, sfUci) {
-    injectArrowStylesIfNeeded();
-    app.bestMoveArrows = {
-      maia: maiaUci || null,
-      stockfish: sfUci || null
-    };
-    app.renderBoard();
-
-    const boardEl = document.getElementById("board");
-    if (!boardEl) return;
-
-    const existingOverlay = boardEl.querySelector(".newchess-dual-arrows-svg");
-    if (existingOverlay) existingOverlay.remove();
-
-    const arrowsToDraw = [];
-    if (sfUci && sfUci.length >= 4) {
-      arrowsToDraw.push({
-        from: sfUci.slice(0, 2),
-        to: sfUci.slice(2, 4),
-        color: "#e53935",
-        id: "sf-arrow-head"
+    const out = [];
+    for (const row of lines) {
+      const cols = row.split("\t");
+      const eco = (cols[ecoIdx] || "").trim();
+      const name = (cols[nameIdx] || "").trim();
+      const pgn = (cols[pgnIdx] || "").trim();
+      if (!name || !pgn) continue;
+      const uciLine = tokenizeOpeningUci(pgn);
+      if (!uciLine || !uciLine.length) continue;
+      out.push({
+        eco,
+        name,
+        uciLine,
+        sig: uciLine.join(" ")
       });
     }
-    if (maiaUci && maiaUci.length >= 4) {
-      const sameMove = sfUci && maiaUci.slice(0, 4) === sfUci.slice(0, 4);
-      arrowsToDraw.push({
-        from: maiaUci.slice(0, 2),
-        to: maiaUci.slice(2, 4),
-        color: "#1e88e5",
-        id: "maia-arrow-head",
-        offset: sameMove ? 1.4 : 0
+    return out;
+  }
+
+  function rebuildOpeningLookup() {
+    openingExactMap = new Map();
+    for (const entry of openingEntries) {
+      if (!openingExactMap.has(entry.sig)) {
+        openingExactMap.set(entry.sig, []);
+      }
+      openingExactMap.get(entry.sig).push(entry);
+    }
+  }
+
+  function ensureOpeningsCatalogLoaded() {
+    if (openingsLoaded) return Promise.resolve(openingEntries);
+    if (openingsLoadPromise) return openingsLoadPromise;
+
+    const root = getRootPrefix();
+    const files = ["a", "b", "c", "d", "e"].map((ch) => `${root}data/openings_${ch}.tsv`);
+
+    openingsLoadPromise = Promise.all(
+      files.map(async (file) => {
+        try {
+          const resp = await fetch(file);
+          if (!resp.ok) return [];
+          return parseOpeningsTsvRows(await resp.text());
+        } catch {
+          return [];
+        }
+      })
+    )
+      .then((chunks) => {
+        openingEntries = chunks.flat();
+        rebuildOpeningLookup();
+        openingsLoaded = true;
+        return openingEntries;
+      })
+      .catch(() => {
+        openingsLoaded = true;
+        return openingEntries;
+      })
+      .finally(() => {
+        openingsLoadPromise = null;
       });
+
+    return openingsLoadPromise;
+  }
+
+  function getPlayedUciListUpTo(stepIndex) {
+    if (!Array.isArray(app.review?.moves) || stepIndex <= 0) return [];
+    const slice = app.review.moves.slice(0, Math.min(stepIndex, app.review.moves.length));
+    return slice
+      .map((mv) =>
+        typeof mv === "string"
+          ? mv
+          : `${mv.from || ""}${mv.to || ""}${mv.promotion || ""}`
+      )
+      .filter(Boolean);
+  }
+
+  function evaluateOpeningProgression(stepIndex) {
+    const ucis = getPlayedUciListUpTo(stepIndex);
+    if (!ucis.length) return "";
+    if (!openingEntries.length) {
+      return openingsLoaded ? "" : "Checking opening...";
     }
 
-    if (!arrowsToDraw.length) return;
+    let lockedOpening = null;
 
-    const toCenter = (sq) => {
-      const file = sq.charCodeAt(0) - 97;
-      const rank = parseInt(sq[1], 10);
-      const col = app.isFlipped ? 7 - file : file;
-      const row = app.isFlipped ? rank - 1 : 8 - rank;
-      return {
-        x: (col + 0.5) * 12.5,
-        y: (row + 0.5) * 12.5
+    for (let len = 1; len <= ucis.length; len++) {
+      const prefix = ucis.slice(0, len);
+      const matching = openingEntries.filter(
+        (entry) =>
+          entry.uciLine.length >= prefix.length &&
+          prefix.every((moveUci, idx) => entry.uciLine[idx] === moveUci)
+      );
+
+      if (matching.length === 1 && !lockedOpening) {
+        lockedOpening = matching[0];
+      }
+
+      if (matching.length === 0) {
+        const fallback =
+          lockedOpening?.name ||
+          openingExactMap.get(ucis.slice(0, len - 1).join(" "))?.[0]?.name ||
+          "";
+        return fallback ? `Branch of ${fallback}` : "";
+      }
+    }
+
+    const finalSig = ucis.join(" ");
+    const exactMatches = openingExactMap.get(finalSig);
+    if (exactMatches && exactMatches.length > 0) {
+      const chosen = lockedOpening || exactMatches[0];
+      return `You played ${chosen.name}`;
+    }
+
+    if (lockedOpening) {
+      if (ucis.length < lockedOpening.uciLine.length) {
+        return `You played ${lockedOpening.name} (branch of ${lockedOpening.name})`;
+      }
+      return `You played ${lockedOpening.name}`;
+    }
+
+    return "";
+  }
+
+  function readSavedGamesForReview() {
+    const merged = [];
+    const seenIds = new Set();
+
+    for (const key of [SAVED_GAMES_KEY, LEGACY_SAVED_GAMES_KEY]) {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!Array.isArray(parsed)) continue;
+        for (const item of parsed) {
+          if (!item || !item.pgn) continue;
+          const dedupeKey = item.id != null ? String(item.id) : `${item.date || ""}|${item.pgn}`;
+          if (seenIds.has(dedupeKey)) continue;
+          seenIds.add(dedupeKey);
+          merged.push(item);
+        }
+      } catch {}
+    }
+
+    return merged;
+  }
+
+  function renderSavedGamesListInReview() {
+    const listEl = document.getElementById("past-games-list");
+    const titleEl = document.getElementById("past-games-title");
+    if (!listEl) return;
+
+    const games = readSavedGamesForReview();
+    if (titleEl) {
+      titleEl.textContent = `Past Games (${games.length})`;
+    }
+
+    listEl.replaceChildren();
+    if (!games.length) {
+      const empty = document.createElement("div");
+      empty.className = "history-empty";
+      empty.textContent = "No saved games yet.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const entry of games) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "history-card";
+      if (activeReviewedGameId != null && String(entry.id) === String(activeReviewedGameId)) {
+        card.classList.add("is-selected");
+      }
+
+      const yourName =
+        entry.yourName ||
+        (entry.playerColor === "b" ? entry.black || "You" : entry.white || "You");
+      const yourElo = entry.yourElo ?? "—";
+      const maiaElo = entry.maiaElo ?? "—";
+      const statsObj = entry.stats || {};
+      const yourAcc = entry.yourAcc ?? "—";
+      const maiaAcc = entry.maiaAcc ?? "—";
+      const yourBest = entry.yourBest ?? statsObj.youB ?? 0;
+      const maiaBest = entry.maiaBest ?? statsObj.maiaB ?? 0;
+      const yourMistakes = entry.yourMistakes ?? statsObj.youM ?? 0;
+      const maiaMistakes = entry.maiaMistakes ?? statsObj.maiaM ?? 0;
+      const yourBlunders = entry.yourBlunders ?? statsObj.youX ?? 0;
+      const maiaBlunders = entry.maiaBlunders ?? statsObj.maiaX ?? 0;
+      const moveCount = Array.isArray(entry.moves) ? entry.moves.length : 0;
+      const moveline =
+        entry.moveline ||
+        (Array.isArray(entry.moves) && entry.moves.length
+          ? `${entry.moves.slice(0, 6).join(" ")}${entry.moves.length > 6 ? "..." : ""}`
+          : `${moveCount} moves`);
+      const modeLabel =
+        entry.mode === "placement"
+          ? "Elo Placement"
+          : entry.result && entry.result !== "*"
+          ? entry.result
+          : "Saved Game";
+      const resultBadge = entry.delta || entry.result || "Saved";
+
+      card.innerHTML = `
+        <div class="hc-head">
+          <span class="hc-result">${resultBadge}</span>
+          <span class="hc-mode">${modeLabel}</span>
+        </div>
+        <div class="hc-top">
+          <div class="hc-player">
+            <h4>${yourName}</h4>
+            <div class="hc-stat">${yourElo}</div>
+            <div class="hc-stat">${yourAcc}</div>
+            <div class="hc-stat">B ${yourBest}</div>
+            <div class="hc-stat">M ${yourMistakes}</div>
+            <div class="hc-stat">X ${yourBlunders}</div>
+          </div>
+          <div class="hc-divider"></div>
+          <div class="hc-player">
+            <h4>Maia</h4>
+            <div class="hc-stat">${maiaElo}</div>
+            <div class="hc-stat">${maiaAcc}</div>
+            <div class="hc-stat">B ${maiaBest}</div>
+            <div class="hc-stat">M ${maiaMistakes}</div>
+            <div class="hc-stat">X ${maiaBlunders}</div>
+          </div>
+        </div>
+        <div class="hc-moves">${moveline}</div>
+      `;
+
+      card.addEventListener("click", () => {
+        if (!entry.pgn || app.review?.preparing) return;
+        activeReviewedGameId = entry.id ?? entry.date ?? entry.pgn;
+        try {
+          if (app.REVIEW_HANDOFF_KEY) {
+            localStorage.setItem(app.REVIEW_HANDOFF_KEY, JSON.stringify(entry));
+          }
+        } catch {}
+        renderSavedGamesListInReview();
+        app.review.prepareReview(entry.pgn, 0, true);
+      });
+
+      listEl.appendChild(card);
+    }
+  }
+
+  async function ensureMaiaReady() {
+    const maiaSub = document.getElementById("maia-sub");
+    if (maiaEngine) return maiaEngine;
+    if (maiaInitPromise) return maiaInitPromise;
+
+    maiaInitPromise = (async () => {
+      try {
+        if (typeof window.MaiaEngine === "function") {
+          maiaEngine = new window.MaiaEngine();
+          if (typeof maiaEngine.init === "function") {
+            await maiaEngine.init();
+          }
+        }
+        if (maiaSub) maiaSub.textContent = maiaEngine ? "Ready" : "Unavailable";
+      } catch (err) {
+        if (maiaSub) maiaSub.textContent = "Offline / Unloaded";
+        maiaEngine = null;
+      } finally {
+        maiaInitPromise = null;
+      }
+      return maiaEngine;
+    })();
+
+    return maiaInitPromise;
+  }
+
+  async function ensureStockfishReady() {
+    const sfSub = document.getElementById("sf-sub");
+    if (stockfishWorker) return stockfishWorker;
+    if (stockfishInitPromise) return stockfishInitPromise;
+
+    stockfishInitPromise = (async () => {
+      try {
+        const root = getRootPrefix();
+        const candidatePaths = [
+          `${root}engines/stockfish/stockfish.js`,
+          `${root}src/stockfish.js`
+        ];
+        for (const p of candidatePaths) {
+          try {
+            const resp = await fetch(p, { method: "HEAD" });
+            if (resp.ok) {
+              stockfishWorker = new Worker(p);
+              if (sfSub) sfSub.textContent = "Ready";
+              break;
+            }
+          } catch {}
+        }
+        if (!stockfishWorker && sfSub) {
+          sfSub.textContent = "Unavailable";
+        }
+      } catch {
+        if (sfSub) sfSub.textContent = "Unavailable";
+      } finally {
+        stockfishInitPromise = null;
+      }
+      return stockfishWorker;
+    })();
+
+    return stockfishInitPromise;
+  }
+
+  function queryStockfishEval(fen, depth = 12) {
+    return new Promise((resolve) => {
+      if (!stockfishWorker || !fen) {
+        resolve(null);
+        return;
+      }
+
+      let bestMove = null;
+      let evalObj = { cp: 0 };
+      const turn = fen.split(" ")[1] === "b" ? -1 : 1;
+
+      const onMessage = (ev) => {
+        const line = typeof ev.data === "string" ? ev.data : "";
+        if (!line) return;
+
+        const scoreMatch = line.match(/\bscore\s+(cp|mate)\s+(-?\d+)/);
+        if (scoreMatch) {
+          const val = Number(scoreMatch[2]) * turn;
+          evalObj = scoreMatch[1] === "mate" ? { mate: val } : { cp: val };
+        }
+
+        const bmMatch = line.match(/\bbestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
+        if (bmMatch) {
+          bestMove = bmMatch[1];
+          cleanup();
+          resolve({ bestMove, evalObj });
+        }
       };
-    };
 
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("class", "newchess-dual-arrows-svg");
-    svg.setAttribute("viewBox", "0 0 100 100");
-    svg.style.position = "absolute";
-    svg.style.inset = "0";
-    svg.style.width = "100%";
-    svg.style.height = "100%";
-    svg.style.pointerEvents = "none";
-    svg.style.zIndex = "6";
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve(bestMove ? { bestMove, evalObj } : null);
+      }, 1500);
 
-    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
-    for (const arrow of arrowsToDraw) {
-      const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
-      marker.setAttribute("id", arrow.id);
-      marker.setAttribute("markerWidth", "5");
-      marker.setAttribute("markerHeight", "5");
-      marker.setAttribute("refX", "3.6");
-      marker.setAttribute("refY", "2.5");
-      marker.setAttribute("orient", "auto");
-      const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-      poly.setAttribute("points", "0 0, 5 2.5, 0 5");
-      poly.setAttribute("fill", arrow.color);
-      marker.appendChild(poly);
-      defs.appendChild(marker);
-    }
-    svg.appendChild(defs);
+      function cleanup() {
+        clearTimeout(timer);
+        stockfishWorker.removeEventListener("message", onMessage);
+      }
 
-    for (const arrow of arrowsToDraw) {
-      const p1 = toCenter(arrow.from);
-      const p2 = toCenter(arrow.to);
-      const dx = arrow.offset || 0;
-      const dy = arrow.offset || 0;
+      stockfishWorker.addEventListener("message", onMessage);
+      stockfishWorker.postMessage(`position fen ${fen}`);
+      stockfishWorker.postMessage(`go depth ${depth}`);
+    });
+  }
 
-      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("x1", String(p1.x + dx));
-      line.setAttribute("y1", String(p1.y + dy));
-      line.setAttribute("x2", String(p2.x + dx));
-      line.setAttribute("y2", String(p2.y + dy));
-      line.setAttribute("stroke", arrow.color);
-      line.setAttribute("stroke-width", "1.6");
-      line.setAttribute("stroke-linecap", "round");
-      line.setAttribute("opacity", "0.9");
-      line.setAttribute("marker-end", `url(#${arrow.id})`);
-      svg.appendChild(line);
-    }
-
-    boardEl.appendChild(svg);
+  async function queryMaiaCandidates(fen) {
+    const eng = await ensureMaiaReady();
+    if (!eng || !fen) return [];
+    try {
+      if (typeof eng.predict === "function") {
+        const res = await eng.predict(fen, { elo: 1500 });
+        if (Array.isArray(res)) return res;
+        if (Array.isArray(res?.moves)) return res.moves;
+      } else if (typeof eng.getTopMoves === "function") {
+        const res = await eng.getTopMoves(fen, 4);
+        if (Array.isArray(res)) return res;
+      }
+    } catch {}
+    return [];
   }
 
   async function refreshBoardAnalysisForFen(fen, moveForMotifs = null) {
-    const token = ++motifAnalysisToken;
-    const maiaRes = await evaluateMaiaFen(fen);
-    const sfInfo = await evaluateStockfishFen(fen, REVIEW_THRESHOLDS.sfDepth);
+    const stepIdx = app.review.index || 0;
+    const beforeFen =
+      stepIdx > 0 && Array.isArray(app.review.fens) && app.review.fens[stepIdx - 1]
+        ? app.review.fens[stepIdx - 1]
+        : null;
 
-    updateEvalBarsDisplay(maiaRes.whiteWinProb, sfInfo);
-    applyBestMoveArrows(maiaRes.bestUci, sfInfo?.bestMove || null);
-
-    if (moveForMotifs && moveForMotifs.preFen && moveForMotifs.uci) {
-      renderMotifPanel(null, "Analyzing...");
-      const motifs = await detectMoveMotifs(moveForMotifs.preFen, moveForMotifs.uci);
-      if (token === motifAnalysisToken) {
-        renderMotifPanel(motifs, "");
-      }
-    } else if (token === motifAnalysisToken) {
-      renderMotifPanel([], "");
+    if (stepIdx > 0 && Array.isArray(app.review.moveMotifs) && !app.review.moveMotifs[stepIdx - 1]) {
+      app.review.moveMotifs[stepIdx - 1] = computeBasicMoveMotifs(beforeFen, fen, moveForMotifs);
     }
-  }
 
-  function updateReviewFraction() {
-    const fracEl = document.getElementById("review-fraction");
-    if (!fracEl) return;
-    const total = app.review?.moves?.length || 0;
-    const current = app.review?.index || 0;
-    fracEl.textContent = `${current} / ${total}`;
-  }
+    renderMotifPanel(
+      stepIdx > 0 && Array.isArray(app.review.moveMotifs?.[stepIdx - 1])
+        ? app.review.moveMotifs[stepIdx - 1]
+        : []
+    );
 
-  function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  // =========================================================================
-  // SIMPLIFIED REVIEW MOVE CLASSIFICATION
-  // =========================================================================
-  function classifyReviewMove({
-    deltaPct,
-    moveUci,
-    sfBestMove,
-    maiaBestMove,
-    moveProbability,
-    moveNumber,
-    wasMate
-  }) {
-    const isBook =
-      typeof moveNumber === "number" &&
-      moveNumber <= REVIEW_THRESHOLDS.bookMaxPly &&
-      deltaPct > REVIEW_THRESHOLDS.mistakePct;
-
-    if (isBook) return "book";
-    if (wasMate) return "best";
-
-    const lowProb = typeof moveProbability === "number" && moveProbability < REVIEW_THRESHOLDS.lowProbMax;
-
-    if (lowProb && deltaPct >= REVIEW_THRESHOLDS.brilliantPct) return "brilliant";
-    if (sfBestMove && moveUci === sfBestMove) return "best";
-    if (maiaBestMove && moveUci === maiaBestMove && deltaPct >= 0) return "best";
-
-    if (deltaPct <= REVIEW_THRESHOLDS.blunderPct) return "blunder";
-    if (deltaPct <= REVIEW_THRESHOLDS.mistakePct) return "mistake";
-    if (lowProb && deltaPct <= REVIEW_THRESHOLDS.missPct) return "miss";
-    if (deltaPct <= REVIEW_THRESHOLDS.inaccuracyPct) return "inaccuracy";
-
-    if (deltaPct >= REVIEW_THRESHOLDS.excellentPct) return "excellent";
-    if (deltaPct >= REVIEW_THRESHOLDS.greatPct) return "great";
-    return "good";
-  }
-
-  async function evaluateMoveWithStockfish(preFen, postFen, moveObj, moveNumber, showVisuals = true) {
-    const moverColor = moveObj.color;
-    const uci = moveObj.from + moveObj.to + (moveObj.promotion || "");
-
-    const [preMaia, preSf, postSf] = await Promise.all([
-      evaluateMaiaFen(preFen),
-      evaluateStockfishFen(preFen, REVIEW_THRESHOLDS.sfDepth),
-      evaluateStockfishFen(postFen, REVIEW_THRESHOLDS.sfDepth)
+    const [maiaMoves, sfRes] = await Promise.all([
+      queryMaiaCandidates(fen),
+      queryStockfishEval(fen, 12)
     ]);
 
-    const preMoverWinPct =
-      preSf && typeof preSf.whiteWinPct === "number"
-        ? (moverColor === "w" ? preSf.whiteWinPct : 100 - preSf.whiteWinPct)
-        : preMaia.moverWinProb * 100;
+    renderCandidatePills("maia-moves", maiaMoves, "#38bdf8");
 
-    const postChess = new Chess(postFen);
-    const wasMate = postChess.in_checkmate();
+    const sfList = sfRes?.bestMove ? [{ uci: sfRes.bestMove }] : [];
+    renderCandidatePills("sf-moves", sfList, "#22c55e");
 
-    const postMoverWinPct = wasMate
-      ? 100
-      : postSf && typeof postSf.whiteWinPct === "number"
-      ? (moverColor === "w" ? postSf.whiteWinPct : 100 - postSf.whiteWinPct)
-      : (1 - preMaia.moverWinProb) * 100;
-
-    const deltaPct = postMoverWinPct - preMoverWinPct;
-    const moveProbability =
-      preMaia.policy && typeof preMaia.policy[uci] === "number"
-        ? preMaia.policy[uci]
-        : 0;
-
-    const ratingLabel = classifyReviewMove({
-      deltaPct,
-      moveUci: uci,
-      sfBestMove: preSf?.bestMove || null,
-      maiaBestMove: preMaia.bestUci || null,
-      moveProbability,
-      moveNumber,
-      wasMate
-    });
-
-    const motifs = await detectMoveMotifs(preFen, uci);
-
-    if (showVisuals) {
-      renderRatingBadge(moveObj.to, ratingLabel);
-      await refreshBoardAnalysisForFen(postFen, { preFen, uci });
+    if (sfRes?.evalObj) {
+      if (!Array.isArray(app.review.evals)) app.review.evals = [];
+      app.review.evals[stepIdx] = sfRes.evalObj;
+      renderEvalBar(sfRes.evalObj);
     }
-
-    return {
-      ratingLabel,
-      badgeKey: ratingLabel,
-      deltaPct,
-      motifs
-    };
   }
 
-  function createEmptyStats() {
-    return {
-      B: 0,
-      M: 0,
-      X: 0,
-      totalDeltaPct: 0,
-      moveCount: 0
-    };
-  }
-
-  function recordSideStat(stats, evalInfo) {
-    stats.moveCount += 1;
-    stats.totalDeltaPct += evalInfo.deltaPct;
-
-    if (evalInfo.ratingLabel === "book") stats.B += 1;
-    if (evalInfo.ratingLabel === "miss" || evalInfo.ratingLabel === "mistake") stats.M += 1;
-    if (evalInfo.ratingLabel === "blunder") stats.X += 1;
-  }
-
-  app.review = {
-    game: null,
-    moves: [],
-    moveFens: [],
-    moveBadges: [],
-    moveMotifs: [],
-    index: 0,
-    preparing: false,
-    showBoard: true,
-    stats: {
-      you: createEmptyStats(),
-      maia: createEmptyStats()
-    },
-
-    async prepareReview(pgn, moveIntervalMs = 0, show = true) {
-      if (!pgn || typeof pgn !== "string" || this.preparing) return;
-      this.preparing = true;
-      this.showBoard = Boolean(show);
-      this.stats = {
-        you: createEmptyStats(),
-        maia: createEmptyStats()
+  function parsePgnIntoSequence(pgn) {
+    const g = new Chess();
+    const ok = g.load_pgn(pgn, { sloppy: true });
+    if (!ok) {
+      return {
+        fens: [new Chess().fen()],
+        moves: [],
+        moveMotifs: []
       };
-
-      const prevMode = app.mode;
-
-      try {
-        await Promise.all([ensureMaiaReady(), ensureStockfishReady()]);
-
-        const parser = new Chess();
-        const loaded =
-          typeof parser.load_pgn === "function"
-            ? parser.load_pgn(pgn)
-            : parser.loadPgn(pgn);
-
-        if (!loaded) {
-          throw new Error("Could not parse PGN for review.");
-        }
-
-        const parsedMoves = parser.history({ verbose: true });
-        const sweepGame = new Chess();
-        const validatedMoves = [];
-        const preMoveFens = [];
-        const computedBadges = [];
-        const computedMotifs = [];
-
-        if (this.showBoard) {
-          app.mode = "review";
-          this.game = sweepGame;
-          this.moves = [];
-          this.moveFens = [];
-          this.moveBadges = [];
-          this.moveMotifs = [];
-          this.index = 0;
-          app.selectedSquare = null;
-          app.legalTargets = [];
-          app.lastMove = null;
-          app.bestMoveArrows = { maia: null, stockfish: null };
-          renderRatingBadge(null, null);
-          renderMotifPanel([], "");
-
-          updateReviewFraction();
-          app.renderBoard();
-          app.renderMoveBar();
-        }
-
-        for (let i = 0; i < parsedMoves.length; i++) {
-          const mv = parsedMoves[i];
-          const fenBefore = sweepGame.fen();
-          const applied = sweepGame.move({
-            from: mv.from,
-            to: mv.to,
-            promotion: mv.promotion || "q"
-          });
-
-          if (!applied) {
-            throw new Error(`Illegal move encountered while preparing review: ${mv.san || mv.from + mv.to}`);
-          }
-
-          const fenAfter = sweepGame.fen();
-          validatedMoves.push(applied);
-          preMoveFens.push(fenBefore);
-
-          const evalInfo = await evaluateMoveWithStockfish(
-            fenBefore,
-            fenAfter,
-            applied,
-            i + 1,
-            this.showBoard
-          );
-          computedBadges.push(evalInfo.badgeKey);
-          computedMotifs.push(evalInfo.motifs);
-
-          if (applied.color === app.playerColor) {
-            recordSideStat(this.stats.you, evalInfo);
-          } else {
-            recordSideStat(this.stats.maia, evalInfo);
-          }
-
-          if (this.showBoard) {
-            this.moves = validatedMoves.slice();
-            this.moveFens = preMoveFens.slice();
-            this.moveBadges = computedBadges.slice();
-            this.moveMotifs = computedMotifs.slice();
-            this.index = validatedMoves.length;
-            app.lastMove = { from: applied.from, to: applied.to };
-            updateReviewFraction();
-            app.renderBoard();
-            app.renderMoveBar();
-
-            if (moveIntervalMs > 0) {
-              await sleep(moveIntervalMs);
-            }
-          }
-        }
-
-        while (sweepGame.history().length > 0) {
-          sweepGame.undo();
-
-          if (this.showBoard) {
-            this.index = sweepGame.history().length;
-            const prevMove = this.index > 0 ? validatedMoves[this.index - 1] : null;
-            const prevBadge = this.index > 0 ? computedBadges[this.index - 1] : null;
-            const prevMotifs = this.index > 0 ? computedMotifs[this.index - 1] : [];
-            app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
-            renderRatingBadge(prevMove?.to || null, prevBadge);
-            renderMotifPanel(prevMotifs, "");
-            updateReviewFraction();
-            app.renderBoard();
-            app.renderMoveBar();
-
-            if (moveIntervalMs > 0) {
-              await sleep(moveIntervalMs);
-            }
-          }
-        }
-
-        if (this.showBoard) {
-          sweepGame.reset();
-          this.game = sweepGame;
-          this.moves = validatedMoves;
-          this.moveFens = preMoveFens;
-          this.moveBadges = computedBadges;
-          this.moveMotifs = computedMotifs;
-          this.index = 0;
-          app.lastMove = null;
-          renderRatingBadge(null, null);
-          renderMotifPanel([], "");
-          updateReviewFraction();
-          app.renderBoard();
-          app.renderMoveBar();
-          await refreshBoardAnalysisForFen(sweepGame.fen(), null);
-        } else {
-          app.mode = prevMode;
-        }
-
-        return this.stats;
-      } catch (err) {
-        console.error("prepareReview failed:", err);
-        if (!this.showBoard) {
-          app.mode = prevMode;
-        }
-        return this.stats;
-      } finally {
-        this.preparing = false;
-      }
-    },
-
-    async stepBackward() {
-      if (!this.game || this.preparing || this.index <= 0) return;
-      this.game.undo();
-      this.index--;
-
-      const prevMove = this.index > 0 ? this.moves[this.index - 1] : null;
-      const prevBadge = this.index > 0 ? this.moveBadges[this.index - 1] : null;
-      const prevMotifs = this.index > 0 ? this.moveMotifs[this.index - 1] : [];
-      app.lastMove = prevMove ? { from: prevMove.from, to: prevMove.to } : null;
-      renderRatingBadge(prevMove?.to || null, prevBadge);
-      renderMotifPanel(prevMotifs, "");
-
-      updateReviewFraction();
-      app.renderBoard();
-      app.renderMoveBar();
-      await refreshBoardAnalysisForFen(this.game.fen(), null);
-    },
-
-    async stepForward() {
-      if (!this.game || this.preparing || this.index >= this.moves.length) return;
-
-      const moveNumber = this.index + 1;
-      const preFen = this.moveFens[this.index] || this.game.fen();
-      const moveObj = this.moves[this.index];
-      const applied = this.game.move(moveObj);
-      if (!applied) return;
-
-      const postFen = this.game.fen();
-      const uci = applied.from + applied.to + (applied.promotion || "");
-      this.index++;
-      app.lastMove = { from: applied.from, to: applied.to };
-
-      const cachedBadge = this.moveBadges[this.index - 1];
-      if (cachedBadge) {
-        renderRatingBadge(applied.to, cachedBadge);
-      }
-
-      updateReviewFraction();
-      app.renderBoard();
-      app.renderMoveBar();
-
-      const evalInfo = await evaluateMoveWithStockfish(preFen, postFen, applied, moveNumber, true);
-      this.moveBadges[this.index - 1] = evalInfo.badgeKey;
-      this.moveMotifs[this.index - 1] = evalInfo.motifs;
-      renderMotifPanel(evalInfo.motifs, "");
-      app.renderBoard();
-
-      if (applied.color === app.playerColor) {
-        recordSideStat(this.stats.you, evalInfo);
-      } else {
-        recordSideStat(this.stats.maia, evalInfo);
-      }
     }
+
+    const verboseHistory = g.history({ verbose: true });
+    const replay = new Chess();
+    const fens = [replay.fen()];
+    const moves = [];
+    const moveMotifs = [];
+
+    for (const mv of verboseHistory) {
+      const prevFen = replay.fen();
+      const applied = replay.move(mv);
+      if (!applied) break;
+      const nextFen = replay.fen();
+      fens.push(nextFen);
+      moves.push(applied);
+      moveMotifs.push(computeBasicMoveMotifs(prevFen, nextFen, applied));
+    }
+
+    return { fens, moves, moveMotifs };
+  }
+
+  app.review.stepTo = function stepTo(targetIndex) {
+    const total = Array.isArray(app.review.moves) ? app.review.moves.length : 0;
+    const clamped = Math.max(0, Math.min(total, Number(targetIndex) || 0));
+    app.review.index = clamped;
+    app.renderBoard();
+    app.renderMoveBar();
+
+    const fen = getActiveFen();
+    const moveObj = getLastMoveForStep(clamped);
+    refreshBoardAnalysisForFen(fen, moveObj);
   };
 
-  window.buttonChess = function () {
-    window.location.href = `${getRootPrefix()}play/`;
-  };
-  window.buttonPuzzles = function () {
-    window.location.href = `${getRootPrefix()}puzzle/`;
-  };
-  window.buttonOpenings = function () {
-    window.location.href = `${getRootPrefix()}openings/`;
-  };
-  window.buttonSettings = function () {};
+  app.review.prepareReview = async function prepareReview(pgn, startIndex = 0, autoOpen = false) {
+    const token = ++reviewSessionToken;
+    app.review.active = true;
+    app.review.preparing = true;
+    app.review.pgn = pgn || "";
 
-  if (app.mode === "review") {
-    document.getElementById("review-back-btn")?.addEventListener("click", () => {
-      app.review.stepBackward();
-    });
-    document.getElementById("review-forward-btn")?.addEventListener("click", () => {
-      app.review.stepForward();
-    });
-    document.getElementById("review-flip-btn")?.addEventListener("click", async () => {
-      app.isFlipped = !app.isFlipped;
-      app.renderBoard();
-      const activeFen = app.review.game ? app.review.game.fen() : app.game.fen();
-      const currentMove = app.review.index > 0 ? app.review.moves[app.review.index - 1] : null;
-      const currentPreFen = app.review.index > 0 ? app.review.moveFens[app.review.index - 1] : null;
-      const motifArg =
-        currentMove && currentPreFen
-          ? {
-              preFen: currentPreFen,
-              uci: currentMove.from + currentMove.to + (currentMove.promotion || "")
-            }
-          : null;
-      await refreshBoardAnalysisForFen(activeFen, motifArg);
-    });
+    await ensureOpeningsCatalogLoaded();
+    if (token !== reviewSessionToken) return;
+
+    const seq = parsePgnIntoSequence(app.review.pgn);
+    app.review.fens = seq.fens;
+    app.review.moves = seq.moves;
+    app.review.moveMotifs = seq.moveMotifs;
+    app.review.evals = seq.fens.map(() => ({ cp: 0 }));
+
+    const clampedStart = Math.max(0, Math.min(seq.moves.length, Number(startIndex) || 0));
+    app.review.index = clampedStart;
+    app.review.preparing = false;
 
     app.renderBoard();
     app.renderMoveBar();
-    ensureMaiaReady().catch(() => {});
-    ensureStockfishReady().catch(() => {});
 
-    try {
-      const handoffRaw = localStorage.getItem(app.REVIEW_HANDOFF_KEY);
-      if (handoffRaw) {
-        const handoff = JSON.parse(handoffRaw);
-        if (handoff?.pgn) {
-          app.review.prepareReview(handoff.pgn, 0, true);
-        }
+    const fen = getActiveFen();
+    const moveObj = getLastMoveForStep(clampedStart);
+    await refreshBoardAnalysisForFen(fen, moveObj);
+  };
+
+  function bindControls() {
+    document.getElementById("back-btn")?.addEventListener("click", () => {
+      const root = getRootPrefix();
+      window.location.href = `${root}index.html`;
+    });
+
+    document.getElementById("prev-btn")?.addEventListener("click", () => {
+      if (typeof app.review.stepTo === "function") {
+        app.review.stepTo((app.review.index || 0) - 1);
       }
-    } catch (err) {
-      console.warn("Could not load review handoff:", err);
+    });
+
+    document.getElementById("next-btn")?.addEventListener("click", () => {
+      if (typeof app.review.stepTo === "function") {
+        app.review.stepTo((app.review.index || 0) + 1);
+      }
+    });
+
+    document.getElementById("flip-btn")?.addEventListener("click", () => {
+      app.review.orientation = app.review.orientation === "b" ? "w" : "b";
+      app.renderBoard();
+      const fen = getActiveFen();
+      const moveObj = getLastMoveForStep(app.review.index || 0);
+      refreshBoardAnalysisForFen(fen, moveObj);
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.target && ["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        app.review.stepTo((app.review.index || 0) - 1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        app.review.stepTo((app.review.index || 0) + 1);
+      }
+    });
+  }
+
+  function init() {
+    bindControls();
+
+    if (app.mode === "review") {
+      app.renderBoard();
+      app.renderMoveBar();
+      renderSavedGamesListInReview();
+      renderMotifPanel([], "");
+
+      ensureOpeningsCatalogLoaded().then(() => {
+        renderMotifPanel([], "");
+      });
+      ensureMaiaReady().catch(() => {});
+      ensureStockfishReady().catch(() => {});
+
+      window.addEventListener(GAMES_UPDATED_EVENT, renderSavedGamesListInReview);
+      window.addEventListener("storage", (e) => {
+        if (!e.key || e.key === SAVED_GAMES_KEY || e.key === LEGACY_SAVED_GAMES_KEY) {
+          renderSavedGamesListInReview();
+        }
+      });
+
+      try {
+        const handoffRaw = localStorage.getItem(app.REVIEW_HANDOFF_KEY);
+        const savedGames = readSavedGamesForReview();
+        let initialGame = null;
+        if (handoffRaw) {
+          const handoff = JSON.parse(handoffRaw);
+          if (handoff?.pgn) initialGame = handoff;
+        }
+        if (!initialGame && savedGames.length > 0) {
+          initialGame = savedGames[0];
+        }
+        if (initialGame?.pgn) {
+          activeReviewedGameId = initialGame.id ?? initialGame.date ?? initialGame.pgn;
+          renderSavedGamesListInReview();
+          app.review.prepareReview(initialGame.pgn, 0, true);
+        }
+      } catch (err) {
+        console.warn("Could not load review handoff:", err);
+      }
     }
   }
-})(window.ChessApp);
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
