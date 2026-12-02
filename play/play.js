@@ -26,29 +26,25 @@
   let selectedSquare = null;
   let lastMove = null;
   let moveHistoryVerbose = [];
+  let moveTimeDeltasMs = [];
+  let moveWhiteClocksMs = [];
+  let moveBlackClocksMs = [];
   let clockInterval = null;
   let lastTickPerf = 0;
+  let moveStartPerf = 0;
 
   /**
-   * Clock start rules:
-   * - If player is White ("w"):
-   *     Ply 0 (start): nobody's clock runs.
-   *     Ply 1 (White moves): nobody's clock runs.
-   *     Ply 2 (Black moves): NOW White's clock starts ticking!
-   *     Ply 3 (White moves): Black's clock starts ticking, alternating normally.
-   * - If player is Black ("b"):
-   *     Ply 0 (start): nobody's clock runs.
-   *     Ply 1 (White moves): nobody's clock runs.
-   *     Ply 2 (Black moves): NOW White's clock starts ticking!
-   *     Ply 3 (White moves): Black's clock starts ticking, alternating normally.
-   * In both cases, clocks stay paused until 2 half-moves (ply >= 2) have been played,
-   * at which point the active side to move's clock starts ticking and alternates each move.
+   * Clocks stay paused until 2 half-moves (ply >= 2) have been played:
+   * - If you are White: you move (ply 1), Black moves (ply 2) -> your clock starts;
+   *   then on your next move (ply 3), Black's clock starts, alternating normally.
+   * - If you are Black: White moves (ply 1), you move (ply 2) -> White's clock starts;
+   *   then on White's next move (ply 3), your clock starts, alternating normally.
    */
   function getActiveClockColor() {
     if (app.state.gameOver) return null;
     const ply = moveHistoryVerbose.length;
     if (ply < 2) return null;
-    return game.turn(); // "w" or "b"
+    return game.turn();
   }
 
   function formatClock(ms) {
@@ -66,8 +62,14 @@
     const topClock = document.getElementById("top-clock-label");
     const bottomClock = document.getElementById("bottom-clock-label");
 
-    const whiteName = app.state.playerColor === "w" ? `You(${app.state.yourElo})` : `Maia (${app.state.maiaElo})`;
-    const blackName = app.state.playerColor === "b" ? `You(${app.state.yourElo})` : `Maia (${app.state.maiaElo})`;
+    const whiteName =
+      app.state.playerColor === "w"
+        ? `You(${app.state.yourElo})`
+        : `Maia (${app.state.maiaElo})`;
+    const blackName =
+      app.state.playerColor === "b"
+        ? `You(${app.state.yourElo})`
+        : `Maia (${app.state.maiaElo})`;
 
     if (orientation === "b") {
       if (topLabel) topLabel.textContent = whiteName;
@@ -246,7 +248,9 @@
 
       const label = formatOutcomeLabel(entry);
       const resultEl = document.createElement("div");
-      resultEl.className = `pgb-result${/won/i.test(label) ? " is-win" : /lost/i.test(label) ? " is-loss" : ""}`;
+      resultEl.className = `pgb-result${
+        /won/i.test(label) ? " is-win" : /lost/i.test(label) ? " is-loss" : ""
+      }`;
       resultEl.textContent = label;
 
       const metaEl = document.createElement("div");
@@ -264,7 +268,7 @@
           }
         } catch {}
         const root = getRootPrefix();
-        window.location.href = `${root}review/index_4.html`;
+        window.location.href = `${root}review/index.html`;
       });
 
       grid.appendChild(boxBtn);
@@ -290,7 +294,10 @@
       playerColor: pColor,
       yourElo: app.state.yourElo,
       maiaElo: app.state.maiaElo,
-      moves: moveHistoryVerbose.map((m) => m.san)
+      moves: moveHistoryVerbose.map((m) => m.san),
+      moveTimesMs: moveTimeDeltasMs.slice(),
+      whiteClocksMs: moveWhiteClocksMs.slice(),
+      blackClocksMs: moveBlackClocksMs.slice()
     };
 
     try {
@@ -322,7 +329,12 @@
       finishGame(winner, "Checkmate");
       return true;
     }
-    if (game.in_draw() || game.in_stalemate() || game.in_threefold_repetition() || game.insufficient_material()) {
+    if (
+      game.in_draw() ||
+      game.in_stalemate() ||
+      game.in_threefold_repetition() ||
+      game.insufficient_material()
+    ) {
       finishGame("1/2-1/2", "Draw");
       return true;
     }
@@ -331,13 +343,29 @@
 
   function applyMoveObj(mvInput) {
     if (app.state.gameOver) return null;
+    const now = performance.now();
+    const prevWhite = app.state.whiteTimeMs;
+    const prevBlack = app.state.blackTimeMs;
+    const movedColor = game.turn();
+    const wasClockTickingForMovedColor =
+      getActiveClockColor() === movedColor && moveStartPerf > 0;
+
     const moved = game.move(mvInput);
     if (!moved) return null;
 
+    const elapsedSinceMoveStart = wasClockTickingForMovedColor
+      ? Math.max(0, Math.round(now - moveStartPerf))
+      : 0;
+
     moveHistoryVerbose.push(moved);
+    moveTimeDeltasMs.push(elapsedSinceMoveStart);
+    moveWhiteClocksMs.push(Math.round(prevWhite));
+    moveBlackClocksMs.push(Math.round(prevBlack));
+
     lastMove = { from: moved.from, to: moved.to };
     selectedSquare = null;
-    lastTickPerf = performance.now();
+    lastTickPerf = now;
+    moveStartPerf = getActiveClockColor() ? now : 0;
 
     renderBoard();
     checkAutoGameEnd();
@@ -360,7 +388,9 @@
           if (typeof app._maia.init === "function") await app._maia.init();
         }
         const pred = await app._maia.predict?.(game.fen(), { elo: app.state.maiaElo });
-        const topUci = Array.isArray(pred) ? pred[0]?.uci || pred[0] : pred?.moves?.[0]?.uci || pred?.moves?.[0];
+        const topUci = Array.isArray(pred)
+          ? pred[0]?.uci || pred[0]
+          : pred?.moves?.[0]?.uci || pred?.moves?.[0];
         if (typeof topUci === "string" && topUci.length >= 4) {
           chosen = legalMoves.find(
             (m) => m.from === topUci.slice(0, 2) && m.to === topUci.slice(2, 4)
@@ -427,6 +457,9 @@
   function resetMatchState(newPlayerColor) {
     game.reset();
     moveHistoryVerbose = [];
+    moveTimeDeltasMs = [];
+    moveWhiteClocksMs = [];
+    moveBlackClocksMs = [];
     selectedSquare = null;
     lastMove = null;
     app.state.gameOver = false;
@@ -438,6 +471,8 @@
     app.state.whiteTimeMs = app.state.initialTimeMs;
     app.state.blackTimeMs = app.state.initialTimeMs;
     lastTickPerf = performance.now();
+    moveStartPerf = 0;
+    startClockLoop();
     renderStatusBanner();
     renderBoard();
 
