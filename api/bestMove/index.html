@@ -1,75 +1,82 @@
+
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
-<title>Best Move API</title>
+<title>Stockfish Best Move</title>
 </head>
 <body>
-<pre id="result">Loading...</pre>
+<pre id="result">Loading Stockfish...</pre>
 
 <script>
-const result = document.getElementById("result");
+const output = document.getElementById("result");
 
 async function run() {
   const fen = new URLSearchParams(location.search).get("fen");
 
   if (!fen) {
-    result.textContent = "ERROR: Missing FEN";
+    output.textContent = "ERROR: Missing FEN";
     return;
   }
 
-  result.textContent = "Loading Stockfish...";
+  let worker;
 
   try {
-    const worker = new Worker(
-      "../../engines/stockfish/stockfish19.js"
+    worker = new Worker(
+      "../../engines/stockfish19/stockfish19.js"
     );
 
-    const move = await new Promise((resolve, reject) => {
+    output.textContent = "Starting engine...";
+
+    await new Promise((resolve, reject) => {
       let stage = 0;
 
       const timeout = setTimeout(() => {
-        worker.terminate();
-        reject(new Error("Engine timeout"));
+        reject(new Error("Stockfish timed out"));
       }, 120000);
 
-      worker.onerror = e => {
+      worker.onerror = event => {
         clearTimeout(timeout);
-        worker.terminate();
-        reject(new Error(e.message || "Worker failed"));
+        reject(new Error(event.message || "Worker failed"));
       };
 
-      worker.onmessage = e => {
-        const line = String(e.data).trim();
+      worker.onmessage = event => {
+        const line = String(event.data).trim();
 
         if (line === "uciok" && stage === 0) {
           stage = 1;
           worker.postMessage("isready");
-        } else if (line === "readyok" && stage === 1) {
+        }
+
+        else if (line === "readyok" && stage === 1) {
           stage = 2;
           worker.postMessage("position fen " + fen);
           worker.postMessage("go depth 18");
-        } else if (line.startsWith("bestmove ") && stage === 2) {
+          output.textContent = "Analyzing...";
+        }
+
+        else if (line.startsWith("bestmove ") && stage === 2) {
           clearTimeout(timeout);
-          worker.terminate();
 
-          const best = line.split(/\s+/)[1];
+          const move = line.split(/\s+/)[1];
 
-          if (!best || best === "(none)") {
+          if (!move || move === "(none)") {
             reject(new Error("No legal move"));
           } else {
-            resolve(best);
+            resolve(move);
           }
         }
       };
 
       worker.postMessage("uci");
+    }).then(move => {
+      output.textContent = move;
     });
 
-    result.textContent = move;
-
   } catch (error) {
-    result.textContent = "ERROR: " + error.message;
+    output.textContent = "ERROR: " + error.message;
+  } finally {
+    if (worker) worker.terminate();
   }
 }
 
