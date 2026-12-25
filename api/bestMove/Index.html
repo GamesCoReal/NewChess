@@ -1,92 +1,80 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stockfish Best Move API</title>
+<title>Best Move API</title>
 </head>
 <body>
-<pre id="result">Waiting for FEN...</pre>
+<pre id="result">Loading...</pre>
 
 <script>
-const output = document.getElementById("result");
+const result = document.getElementById("result");
 
-async function getBestMove(fen) {
-  return new Promise((resolve, reject) => {
+async function run() {
+  const fen = new URLSearchParams(location.search).get("fen");
+
+  if (!fen) {
+    result.textContent = "ERROR: Missing FEN";
+    return;
+  }
+
+  result.textContent = "Loading Stockfish...";
+
+  try {
     const worker = new Worker(
       "../../engines/stockfish/stockfish19.js"
     );
 
-    let stage = 0;
+    const move = await new Promise((resolve, reject) => {
+      let stage = 0;
 
-    const timeout = setTimeout(() => {
-      worker.terminate();
-      reject(new Error("Stockfish timed out."));
-    }, 120000);
+      const timeout = setTimeout(() => {
+        worker.terminate();
+        reject(new Error("Engine timeout"));
+      }, 120000);
 
-    function fail(message) {
-      clearTimeout(timeout);
-      worker.terminate();
-      reject(new Error(message));
-    }
-
-    worker.onerror = e => {
-      fail(e.message || "Stockfish worker failed.");
-    };
-
-    worker.onmessage = e => {
-      const message = String(e.data).trim();
-
-      if (stage === 0 && message === "uciok") {
-        stage = 1;
-        worker.postMessage("isready");
-      }
-
-      else if (stage === 1 && message === "readyok") {
-        stage = 2;
-        worker.postMessage("position fen " + fen);
-        worker.postMessage("go depth 18");
-      }
-
-      else if (stage === 2 && message.startsWith("bestmove ")) {
-        const move = message.split(/\s+/)[1];
-
+      worker.onerror = e => {
         clearTimeout(timeout);
         worker.terminate();
+        reject(new Error(e.message || "Worker failed"));
+      };
 
-        if (!move || move === "(none)") {
-          reject(new Error("No legal move found."));
-        } else {
-          resolve(move);
+      worker.onmessage = e => {
+        const line = String(e.data).trim();
+
+        if (line === "uciok" && stage === 0) {
+          stage = 1;
+          worker.postMessage("isready");
+        } else if (line === "readyok" && stage === 1) {
+          stage = 2;
+          worker.postMessage("position fen " + fen);
+          worker.postMessage("go depth 18");
+        } else if (line.startsWith("bestmove ") && stage === 2) {
+          clearTimeout(timeout);
+          worker.terminate();
+
+          const best = line.split(/\s+/)[1];
+
+          if (!best || best === "(none)") {
+            reject(new Error("No legal move"));
+          } else {
+            resolve(best);
+          }
         }
-      }
-    };
+      };
 
-    worker.postMessage("uci");
-  });
-}
+      worker.postMessage("uci");
+    });
 
-async function start() {
-  const fen = new URLSearchParams(
-    window.location.search
-  ).get("fen");
+    result.textContent = move;
 
-  if (!fen) {
-    output.textContent = "Missing FEN parameter.";
-    return;
-  }
-
-  try {
-    const move = await getBestMove(fen);
-    output.textContent = move;
   } catch (error) {
-    output.textContent = "ERROR: " + error.message;
+    result.textContent = "ERROR: " + error.message;
   }
 }
 
-start();
+run();
 </script>
 </body>
 </html>
-
