@@ -2,33 +2,46 @@
 <!DOCTYPE html>
 <html>
 <head>
-<meta charset="UTF-8">
-<title>Stockfish Best Move</title>
+  <meta charset="UTF-8">
+  <title>Stockfish SAN Best Move</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 </head>
 <body>
-<pre id="result">Loading Stockfish...</pre>
+<pre id="result">Loading...</pre>
 
 <script>
-const output = document.getElementById("result");
+const result = document.getElementById("result");
 
 async function run() {
   const fen = new URLSearchParams(location.search).get("fen");
 
   if (!fen) {
-    output.textContent = "ERROR: Missing FEN";
+    result.textContent = "ERROR: Missing FEN";
+    return;
+  }
+
+  if (typeof Chess === "undefined") {
+    result.textContent = "ERROR: Could not load chess.js";
+    return;
+  }
+
+  const chess = new Chess();
+
+  if (!chess.load(fen)) {
+    result.textContent = "ERROR: Invalid FEN";
     return;
   }
 
   let worker;
 
   try {
+    result.textContent = "Loading Stockfish...";
+
     worker = new Worker(
       "../../engines/stockfish19/stockfish19.js"
     );
 
-    output.textContent = "Starting engine...";
-
-    await new Promise((resolve, reject) => {
+    const bestMove = await new Promise((resolve, reject) => {
       let stage = 0;
 
       const timeout = setTimeout(() => {
@@ -52,29 +65,39 @@ async function run() {
           stage = 2;
           worker.postMessage("position fen " + fen);
           worker.postMessage("go depth 18");
-          output.textContent = "Analyzing...";
+          result.textContent = "Analyzing...";
         }
 
         else if (line.startsWith("bestmove ") && stage === 2) {
           clearTimeout(timeout);
 
-          const move = line.split(/\s+/)[1];
+          const uci = line.split(/\s+/)[1];
 
-          if (!move || move === "(none)") {
+          if (!uci || uci === "(none)" || uci === "0000") {
             reject(new Error("No legal move"));
           } else {
-            resolve(move);
+            resolve(uci);
           }
         }
       };
 
       worker.postMessage("uci");
-    }).then(move => {
-      output.textContent = move;
     });
 
+    const move = chess.move({
+      from: bestMove.substring(0, 2),
+      to: bestMove.substring(2, 4),
+      promotion: bestMove[4] || "q"
+    });
+
+    if (!move) {
+      throw new Error("Could not convert Stockfish move to SAN");
+    }
+
+    result.textContent = move.san;
+
   } catch (error) {
-    output.textContent = "ERROR: " + error.message;
+    result.textContent = "ERROR: " + error.message;
   } finally {
     if (worker) worker.terminate();
   }
